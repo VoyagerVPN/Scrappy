@@ -311,15 +311,6 @@ npm run dev
 
 ---
 
-## Documentation
-
-Extended documentation available in `/docs`:
-
-- [Architecture Overview](docs/ARCHITECTURE_CANONICAL_CDN.md)
-- [Project Roadmap](docs/ROADMAP.md)
-- [Optimization Analysis](docs/OPTIMIZATION_ANALYSIS.md)
-- [UML Diagrams](docs/UML_DIAGRAMS.md)
-
 ---
 
 ## License

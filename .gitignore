@@ -48,11 +48,8 @@ electron-session/
 # Cursor IDE
 # ============================================
 
-# Cursor debug logs
-.cursor/debug-*.log
-
-# Cursor context (optional - uncomment if needed)
-# .cursor/context/
+# Cursor folder
+.cursor/
 
 # ============================================
 # Brain MCP
@@ -145,10 +142,10 @@ test-*.mjs
 test-*.cjs
 
 # ============================================
-# Documentation (optional - uncomment to exclude)
+# Documentation
 # ============================================
 
-# docs/
+docs/
 
 # ============================================
 # Package Manager Locks (optional)
@@ -167,3 +164,4 @@ test-*.cjs
 !package-lock.json
 !pnpm-lock.yaml
 !yarn.lock
+docs/
