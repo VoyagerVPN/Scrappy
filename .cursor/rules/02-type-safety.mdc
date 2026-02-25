@@ -1,0 +1,173 @@
+---
+description: "Strict TypeScript type safety - no any/unknown"
+globs: **/*.ts, **/*.tsx, **/*.js, **/*.jsx
+alwaysApply: false
+---
+# Strict Type Safety & Clean Code Standards
+
+Применяется ко всем TypeScript/JavaScript файлам без исключений.
+
+## ЗАПРЕТЫ (ZERO TOLERANCE)
+
+### Запрет на неявную типизацию
+- ЗАПРЕЩЕНО использование типа `any` без явного обоснования.
+- ЗАПРЕЩЕНО использование `unknown` без немедленного сужения типа.
+- ЗАПРЕЩЕНО двойное приведение типов `as unknown as Type`.
+- ЗАПРЕЩЕНО использование `Function` — всегда использовать конкретную сигнатуру `(params) => ReturnType`.
+- ЗАПРЕЩЕНО использование `Object` или `{}` для типизации объектов — использовать `Record<string, unknown>` или интерфейс.
+- ЗАПРЕЩЕНО использование `// @ts-ignore` или `// @ts-expect-error` без TODO-комментария с объяснением причины.
+
+### Запрет на дублирование и мусор
+- ЗАПРЕЩЕНО дублирование кода (copy-paste > 3 строк) — требовать вынос в функцию/константу.
+- ЗАПРЕЩЕНО неиспользуемые переменные и импорты (dead code) — должны быть удалены.
+- ЗАПРЕЩЕНо закомментированный код (commented code) — удалять перед коммитом.
+- ЗАПРЕЩЕНО console.log в продакшн-коде (оставлять только для отладки с пометкой // DEBUG).
+
+### Архитектурные ограничения
+- ЗАПРЕЩЕНО функции длиннее 50 строк без крайней необходимости (требовать разбиение).
+- ЗАПРЕЩЕНО магические числа/строки без именованных констант (const MAX_RETRIES = 3).
+- ЗАПРЕЩЕНО смешивание уровней абстракции в одной функции (валидация + API call + рендеринг).
+- ЗАПРЕЩЕНО вложенность условий > 3 уровней — требовать ранний выход (guard clauses).
+
+## ОБЯЗАТЕЛЬНЫЕ ПРАКТИКИ
+
+### Strict Null Checks
+- Всегда проверять `null`/`undefined` перед использованием переменной.
+- Использовать optional chaining (`?.`) и nullish coalescing (`??`).
+- Пример обязательной проверки:
+  ```typescript
+  // ❌ ЗАПРЕЩЕНО
+  function process(user: User | null) {
+    return user.name; // Ошибка!
+  }
+  
+  // ✅ ОБЯЗАТЕЛЬНО
+  function process(user: User | null) {
+    if (!user) throw new Error('User required');
+    return user.name;
+  }
+  ```
+
+### Исчерпывающие проверки (Exhaustive Switch)
+- В switch-case всегда должен быть `default` или проверка на исчерпываемость типов.
+- При добавлении нового значения в enum/union-type — требовать обработку во всех switch.
+
+### Type Guards (обязательны вместо приведения)
+- Использовать функции-предикаты вместо `as Type`:
+  ```typescript
+  // ❌ ЗАПРЕЩЕНО
+  if (typeof value === 'object') {
+    (value as User).name;
+  }
+  
+  // ✅ ОБЯЗАТЕЛЬНО
+  function isUser(value: unknown): value is User {
+    return value && typeof (value as User).name === 'string';
+  }
+  if (isUser(value)) {
+    value.name; // TypeScript знает тип здесь
+  }
+  ```
+
+### Явные возвращаемые типы
+- Для публичных функций (export) ОБЯЗАТЕЛЬНО указывать возвращаемый тип:
+  ```typescript
+  export function calculateTotal(items: Item[]): number { ... }
+  ```
+
+### Именование Generics
+- Использовать осмысленные имена: `TItem`, `TKey`, `TProps` вместо `T`, `K`, `V`.
+
+### Обработка ошибок (обязательный шаблон)
+```typescript
+// ✅ ОБЯЗАТЕЛЬНЫЙ ПАТТЕРН
+try {
+  await api.call();
+} catch (error) {
+  if (error instanceof ApiError) {
+    logger.error('API failed', { message: error.message, code: error.code });
+    throw new BusinessError('Service unavailable');
+  }
+  throw error; // Re-throw unknown errors
+}
+```
+
+### Иммутабельность
+- Prefer `const` over `let`.
+- Использовать immutable методы массивов (`map`, `filter`) вместо `forEach` с мутациями.
+- Использовать `readonly` для props и неизменяемых свойств.
+
+## Exception Protocol (Исключения из правил)
+
+Если `as any` или `unknown` действительно необходимы (внешняя библиотека без типов), ОБЯЗАТЕЛЬНО:
+
+```typescript
+// SAFETY: External library returns inconsistent types, verified at runtime by Zod schema
+const data = (await response.json()) as any;
+
+// SAFETY: Migration in progress, will be removed in ticket #1234
+const legacy = value as unknown as LegacyType;
+```
+
+Требования к комментарию SAFETY:
+1. Конкретная причина невозможности типизации.
+2. Ссылка на тикет/задачу или план исправления.
+3. Расположение комментария в строке ПЕРЕД использованием `as`.
+
+## Pre-Completion Checklist (Перед предложением изменений)
+
+Обязательно проверить:
+- [ ] Отсутствие новых `as any` без комментария SAFETY?
+- [ ] Проходит ли проверка TypeScript (`tsc --noEmit`) без ошибок?
+- [ ] Не изменилась ли сигнатура публичных методов без причины (breaking changes)?
+- [ ] Обновлены ли все вызовы функции после изменения её сигнатуры?
+- [ ] Удален ли закомментированный код и console.log?
+- [ ] Соответствует ли код eslint/prettier конфигурации проекта?
+
+## Pattern Library (Обязательные шаблоны)
+
+### Type Guards (обязательно реализовывать)
+```typescript
+export function isDefined<T>(value: T | undefined | null): value is T {
+  return value !== undefined && value !== null;
+}
+
+export function isString(value: unknown): value is string {
+  return typeof value === 'string';
+}
+
+export function isNonEmptyArray<T>(value: T[]): value is [T, ...T[]] {
+  return value.length > 0;
+}
+```
+
+### API Response Handling
+```typescript
+interface ApiResponse<T> {
+  data: unknown;
+  error?: string;
+}
+
+// ✅ Обязательна runtime проверка
+const result = await fetchUser();
+if (result.error) {
+  return Result.err(result.error);
+}
+if (!isUser(result.data)) {
+  return Result.err('Invalid user data structure');
+}
+return Result.ok(result.data);
+```
+
+### Result Type (для явной обработки ошибок)
+```typescript
+type Result<T, E = Error> = 
+  | { success: true; data: T }
+  | { success: false; error: E };
+```
+
+---
+
+## Критическое правило
+
+Если невозможно выполнить требование без `as any` — **ОСТАНОВИТЬСЯ** и объяснить проблему пользователю. Не генерировать небезопасный код молча.
