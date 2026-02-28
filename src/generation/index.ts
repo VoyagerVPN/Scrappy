@@ -43,6 +43,9 @@ export { SvgToJsxTransformer } from './transformers/SvgToJsxTransformer';
 export { StyleToObjectConverter } from './transformers/StyleToObjectConverter';
 export { EventHandlerExtractor } from './transformers/EventHandlerExtractor';
 
+// Parsers
+export { DomSectionSplitter } from './parsers/DomSectionSplitter';
+
 // Builders
 export { ComponentCodeBuilder } from './builders/ComponentCodeBuilder';
 export { ImportResolver } from './builders/ImportResolver';

@@ -13,4 +13,6 @@ export {
   createLimiters,
 } from './limiters';
 
+export { DomainRateLimiter } from './DomainRateLimiter';
+
 export type { Limiters } from './limiters';

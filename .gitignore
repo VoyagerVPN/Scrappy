@@ -18,7 +18,7 @@ release/
 # ============================================
 
 # Scraped sites (user-generated, often large)
-scraped/
+output/
 
 # Storage and user data directories
 storage/

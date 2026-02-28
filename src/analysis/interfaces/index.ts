@@ -1,24 +1,19 @@
 /**
- * Реэкспорт всех интерфейсов модуля анализа
+ * @deprecated Используйте импорт из '@shared' или '@shared/interfaces'
+ *
+ * Этот файл оставлен для обратной совместимости.
+ * Все интерфейсы теперь находятся в src/shared/interfaces/
  */
 
-// Component Detection
-export type { IHtmlComponentDetector } from './IHtmlComponentDetector';
-
-// Branding Extraction
+// Re-export из единого места
 export type {
+  IHtmlComponentDetector,
   IBrandingExtractor,
   IColorExtractor,
   IFontExtractor,
   ILogoExtractor,
   IBrandNameExtractor,
-} from './IBrandingExtractor';
-
-// CSS Token Extraction
-export type { ICssTokenExtractor } from './ICssTokenExtractor';
-
-// Tailwind Mapping
-export type {
+  ICssTokenExtractor,
   ITailwindMapper,
   ITailwindMappingStrategy,
-} from './ITailwindMapper';
+} from '@shared';

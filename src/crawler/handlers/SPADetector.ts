@@ -10,12 +10,14 @@ import type { Page } from 'playwright';
 /**
  * Типы SPA фреймворков
  */
-export type SpaType = 'next' | 'nuxt' | 'remix' | 'react' | 'vue' | 'angular' | 'static';
+export type SpaType = 'wix' | 'tilda' | 'next' | 'nuxt' | 'remix' | 'react' | 'vue' | 'angular' | 'static';
 
 /**
  * Адаптивные задержки для каждого типа SPA (в ms)
  */
 export const SPA_DELAYS: Record<SpaType, number> = {
+  wix: 5000,      // Wix Thunderbolt требует больше времени
+  tilda: 2000,    // Tilda - умеренно
   static: 1000,
   react: 3000,
   next: 3000,
@@ -29,6 +31,8 @@ export const SPA_DELAYS: Record<SpaType, number> = {
  * Определяет тип SPA фреймворка
  * 
  * Production-safe методы:
+ * - Wix: wixstatic.com, parastorage.com, wix-thunderbolt
+ * - Tilda: tilda.ws, /t/v, tilda-blocks
  * - Next.js: __NEXT_DATA__, #__next
  * - Nuxt.js: __NUXT__, #__nuxt
  * - Remix: __remixContext
@@ -41,18 +45,44 @@ export const SPA_DELAYS: Record<SpaType, number> = {
  */
 export async function detectSpaType(page: Page): Promise<SpaType> {
   return page.evaluate(() => {
+    const html = document.documentElement.outerHTML;
+    
+    // Wix detection (приоритет - самый распространённый SPA)
+    const wixPatterns = [
+      'wixstatic.com',
+      'parastorage.com',
+      'wix-thunderbolt',
+      'thunderbolt-commons',
+      'static.parastorage.com/services/wix-thunderbolt',
+    ];
+    for (const pattern of wixPatterns) {
+      if (html.includes(pattern)) return 'wix';
+    }
+    
+    // Tilda detection
+    const tildaPatterns = [
+      'tilda.ws',
+      'tilda.cc',
+      '/t/v',
+      'tilda-blocks',
+      '/g/s3/mosaic/',
+    ];
+    for (const pattern of tildaPatterns) {
+      if (html.includes(pattern)) return 'tilda';
+    }
+    
     // Next.js (подтверждено официальной документацией)
-    if (window.__NEXT_DATA__ || document.getElementById('__next')) {
+    if ((window as any).__NEXT_DATA__ || document.getElementById('__next')) {
       return 'next';
     }
     
     // Nuxt.js
-    if (window.__NUXT__ || document.getElementById('__nuxt')) {
+    if ((window as any).__NUXT__ || document.getElementById('__nuxt')) {
       return 'nuxt';
     }
     
     // Remix
-    if (window.__remixContext) {
+    if ((window as any).__remixContext) {
       return 'remix';
     }
     

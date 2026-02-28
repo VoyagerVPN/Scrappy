@@ -1,0 +1,15 @@
+refactor: migrate from Electron GUI to CLI-only architecture
+
+Major changes:
+- Remove Electron main/renderer processes (GUI layer)
+- Add React component generation with Tailwind CSS support
+- Add CLI commands: scrape, convert, list
+- Add HybridCrawler with static/SPA strategies
+- Add domain layer (DDD): Asset, Page, Project entities
+- Add new services: ProjectManager, DesignTokenExtractor, HtmlToReactConverter
+- Update output structure: scraped/ -> output/
+- Add new crawlers: WixRouteExtractor, TildaCssExtractor
+- Add new interceptors: CdpNetworkCapture, ContentTypeDetector
+
+This simplifies the architecture and focuses on headless scraping
+with optional React code generation for scraped sites.

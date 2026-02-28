@@ -21,6 +21,7 @@ export interface CrawlerRunnerOptions {
   url: string;
   depth?: number;
   output?: string;
+  strategy?: 'auto' | 'static' | 'spa';
 }
 
 export interface CrawlerRunnerResult extends CrawlResult {
@@ -32,10 +33,18 @@ export interface CrawlerRunnerResult extends CrawlResult {
  * 
  * Предоставляет единый интерфейс для CLI и Electron.
  * Создаёт DI контейнер, конфигурацию и запускает оркестратор.
+ * 
+ * Graceful Shutdown:
+ * - При SIGINT/SIGTERM корректно завершает работу
+ * - Выполняет все зарегистрированные cleanup handlers
+ * - Сохраняет manifest и pending data
  */
 export class CrawlerRunner {
   private container: Container | null = null;
   private config: AppConfig | null = null;
+  private isShuttingDown = false;
+  private shutdownHandlers: Array<() => Promise<void>> = [];
+  private shutdownHandlersSetup = false;
 
   /**
    * Создаёт экземпляр runner'а
@@ -48,8 +57,10 @@ export class CrawlerRunner {
       this.config = createConfig(options.url, {
         depth: options.depth ?? 5,
         output: options.output ?? './scraped',
+        strategy: options.strategy,
       });
     }
+    this.setupShutdownHandlers();
   }
 
   /**
@@ -84,6 +95,53 @@ export class CrawlerRunner {
   }
 
   /**
+   * Настраивает обработчики сигналов завершения (SIGINT/SIGTERM)
+   * 
+   * На Windows SIGINT работает (Ctrl+C), SIGTERM может не поддерживаться.
+   */
+  private setupShutdownHandlers(): void {
+    if (this.shutdownHandlersSetup) return;
+    this.shutdownHandlersSetup = true;
+
+    const handleShutdown = async (signal: string) => {
+      if (this.isShuttingDown) return;
+      this.isShuttingDown = true;
+
+      // Получаем logger (создаём container если нужно)
+      const logger = this.container?.logger;
+      logger?.info('Graceful shutdown initiated', { signal });
+
+      // Выполняем все cleanup handlers
+      for (const handler of this.shutdownHandlers) {
+        try {
+          await handler();
+        } catch (error) {
+          logger?.error('Cleanup handler failed', error instanceof Error ? error : new Error(String(error)));
+        }
+      }
+
+      // Финальное завершение
+      logger?.info('Graceful shutdown completed', { signal });
+      process.exit(0);
+    };
+
+    // SIGINT — Ctrl+C
+    process.on('SIGINT', () => handleShutdown('SIGINT'));
+    
+    // SIGTERM — kill command, termination signal
+    process.on('SIGTERM', () => handleShutdown('SIGTERM'));
+  }
+
+  /**
+   * Регистрирует обработчик для graceful shutdown
+   * 
+   * @param handler Асинхронная функция, которая будет вызвана при завершении
+   */
+  registerShutdownHandler(handler: () => Promise<void>): void {
+    this.shutdownHandlers.push(handler);
+  }
+
+  /**
    * Запускает краулинг
    * 
    * @param url URL для скраппинга (если не передан в конструктор)
@@ -101,6 +159,18 @@ export class CrawlerRunner {
     container.logger.info('Starting crawler', { 
       url: targetUrl, 
       outputDir: config.output.directory,
+    });
+    
+    // Регистрируем cleanup для текущего запуска (сохранение manifest)
+    this.registerShutdownHandler(async () => {
+      if (this.container) {
+        try {
+          await this.container.outputWriter.finalize();
+        } catch (error) {
+          this.container.logger.error('Failed to finalize output during shutdown', 
+            error instanceof Error ? error : new Error(String(error)));
+        }
+      }
     });
     
     // Запуск оркестратора

@@ -88,6 +88,9 @@ export function createCrawlerConfig(baseUrl: string, cliOptions: CliOptions): Cr
     // Rate limiting
     requestDelay: () => 2000 + Math.random() * 3000,
     maxConcurrency: DEFAULT_CRAWLER_CONFIG.maxConcurrency ?? 2,
+    
+    // Crawler strategy
+    strategy: cliOptions.strategy,
   };
 }
 

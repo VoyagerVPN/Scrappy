@@ -31,7 +31,7 @@ import { waitForPageReady } from './SmartWait';
 import { AssetExtractor } from './AssetExtractor';
 import { HtmlCapture } from './HtmlCapture';
 import { CdpResourceHandler } from './CdpResourceHandler';
-import { AnimationStateCapture } from '../capture/AnimationStateCapture';
+import { CssVariableInjector } from '../capture/CssVariableInjector';
 
 /**
  * PageHandler — Координатор обработки страницы
@@ -40,7 +40,7 @@ export class PageHandler implements IPageHandler {
   private readonly assetExtractor: AssetExtractor;
   private readonly htmlCapture: HtmlCapture;
   private readonly cdpResourceHandler: CdpResourceHandler | null;
-  private readonly animationStateCapture: AnimationStateCapture;
+  private readonly cssVariableInjector: CssVariableInjector;
 
   constructor(
     private readonly logger: ILogger,
@@ -54,7 +54,7 @@ export class PageHandler implements IPageHandler {
   ) {
     this.assetExtractor = new AssetExtractor(assetManager, registry, logger);
     this.htmlCapture = new HtmlCapture(logger);
-    this.animationStateCapture = new AnimationStateCapture(logger);
+    this.cssVariableInjector = new CssVariableInjector(logger);
     
     if (cdpCapture) {
       this.cdpResourceHandler = new CdpResourceHandler(
@@ -127,13 +127,19 @@ export class PageHandler implements IPageHandler {
     
     // === КЛЮЧЕВОЙ МОМЕНТ ===
     // Универсальный захват computed CSS переменных для ВСЕХ элементов
-    await this.animationStateCapture.injectAllComputedStyles(page);
+    await this.cssVariableInjector.injectAllComputedStyles(page);
     
-    // Захватываем HTML (теперь с inline CSS переменными!)
-    const html = await page.content();
+    // Захватываем HTML с очисткой анимаций (DomCleanup + AnimationStateReset)
+    const captureResult = await this.htmlCapture.capture(page);
+    const html = captureResult.html;
     
-    this.logger.info('HTML captured after computed styles injection', {
+    this.logger.info('HTML captured with cleanup', {
       htmlLength: html.length,
+      hiddenDuplicatesRemoved: captureResult.cleanupStats.hiddenDuplicatesRemoved,
+      stylesReset: captureResult.cleanupStats.stylesReset,
+      slotMachineContainersFound: captureResult.cleanupStats.slotMachineContainersFound ?? 0,
+      slotMachinesCleaned: captureResult.cleanupStats.slotMachinesCleaned ?? 0,
+      animationChanges: captureResult.animationChanges,
     });
     
     // Возвращаемся наверх
@@ -143,7 +149,7 @@ export class PageHandler implements IPageHandler {
     
     // Pagination
     const paginationType = await detectPaginationType(page);
-    if (paginationType === PaginationType.INFINITE_SCROLL && context.currentDepth === 0) {
+    if (paginationType === PaginationType.INFINITE_SCROLL && context.currentDepth === 1) {
       await handleInfiniteScroll(page, this.config.pagination.maxScrollSteps);
     }
     

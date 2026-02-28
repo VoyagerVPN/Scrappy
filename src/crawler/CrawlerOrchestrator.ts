@@ -2,7 +2,7 @@
  * Оркестратор краулера
  * 
  * Координирует весь процесс краулинга.
- * Интегрирует CrawleeAdapter, AssetManager и OutputWriter.
+ * Интегрирует HybridCrawler, AssetManager и OutputWriter.
  */
 
 import type { ICrawler } from '@core/interfaces/ICrawler';
@@ -17,7 +17,7 @@ import { Dataset } from 'crawlee';
 /**
  * Оркестратор краулера — координирует весь процесс
  * 
- * Является фасадом для CLI, делегирует краулинг в CrawleeAdapter.
+ * Является фасадом для CLI, делегирует краулинг в HybridCrawler.
  * Не реализует ICrawler намеренно — это не "чистый" краулер, а оркестратор.
  */
 export class CrawlerOrchestrator {

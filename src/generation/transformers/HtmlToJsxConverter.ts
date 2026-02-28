@@ -10,6 +10,11 @@
  * - inline styles → style object
  * - HTML comments → JSX comments
  * - void elements → self-closing
+ * - uncontrolled components (value → defaultValue)
+ * - boolean attributes (disabled, readonly)
+ * - textarea value handling
+ *
+ * Инспирировано html-react-parser (https://github.com/remarkablemark/html-react-parser)
  */
 
 import type { ILogger } from '@core/interfaces';
@@ -48,6 +53,44 @@ export class HtmlToJsxConverter implements IHtmlTransformer {
     'srcdoc': 'srcDoc',
     'srcset': 'srcSet',
   };
+
+  /**
+   * Атрибуты uncontrolled компонентов
+   * В React: value → defaultValue, checked → defaultChecked
+   *
+   * Источник: https://react.dev/reference/react-dom/components/input
+   */
+  private static readonly UNCONTROLLED_ATTR_MAP: Record<string, string> = {
+    'value': 'defaultValue',
+    'checked': 'defaultChecked',
+  };
+
+  /**
+   * Теги uncontrolled компонентов
+   */
+  private static readonly UNCONTROLLED_TAGS = new Set([
+    'input', 'select', 'textarea',
+  ]);
+
+  /**
+   * Boolean атрибуты
+   * В HTML: disabled="disabled" → В React: disabled
+   *
+   * Источник: https://react.dev/reference/react-dom/components/common
+   */
+  private static readonly BOOLEAN_ATTRIBUTES = new Set([
+    'disabled', 'readonly', 'required', 'checked', 'selected',
+    'multiple', 'autofocus', 'autoplay', 'controls', 'loop',
+    'muted', 'default', 'open', 'reversed', 'hidden', 'async',
+    'defer', 'nomodule', 'allowfullscreen', 'allowpaymentrequest',
+  ]);
+
+  /**
+   * Input типы с только value (без defaultValue)
+   */
+  private static readonly VALUE_ONLY_INPUTS = new Set([
+    'reset', 'submit',
+  ]);
 
   /**
    * Void elements (самозакрывающиеся теги)
@@ -108,22 +151,28 @@ export class HtmlToJsxConverter implements IHtmlTransformer {
     // 1. Трансформируем <style> теги (ДО других трансформаций!)
     jsx = this.transformStyleTags(jsx);
 
-    // 2. Трансформируем атрибуты
+    // 2. Трансформируем textarea (особый случай: children → defaultValue)
+    jsx = this.transformTextarea(jsx);
+
+    // 3. Трансформируем атрибуты (включая uncontrolled и boolean)
     jsx = this.transformAttributes(jsx);
 
-    // 3. Трансформируем event handlers
+    // 4. Трансформируем boolean атрибуты
+    jsx = this.transformBooleanAttributes(jsx);
+
+    // 5. Трансформируем event handlers
     jsx = this.transformEventHandlers(jsx, eventHandlers);
 
-    // 4. Трансформируем inline styles
+    // 6. Трансформируем inline styles
     jsx = this.transformInlineStyles(jsx);
 
-    // 5. Закрываем void elements
+    // 7. Закрываем void elements
     jsx = this.closeVoidElements(jsx);
 
-    // 6. Трансформируем HTML комментарии
+    // 8. Трансформируем HTML комментарии
     jsx = this.transformComments(jsx);
 
-    // 7. Добавляем React import если есть JSX
+    // 9. Добавляем React import если есть JSX
     if (this.isJsx(jsx)) {
       imports.add("import React from 'react';");
     }
@@ -148,6 +197,96 @@ export class HtmlToJsxConverter implements IHtmlTransformer {
     for (const [htmlAttr, jsxAttr] of Object.entries(HtmlToJsxConverter.ATTRIBUTE_MAP)) {
       const regex = new RegExp(`\\b${htmlAttr}\\s*=`, 'gi');
       result = result.replace(regex, `${jsxAttr}=`);
+    }
+
+    // Трансформируем uncontrolled атрибуты для input/select/textarea
+    result = this.transformUncontrolledAttributes(result);
+
+    return result;
+  }
+
+  /**
+   * Трансформирует uncontrolled атрибуты (value → defaultValue)
+   *
+   * Важно: Для input с type="submit" или type="reset" — value остаётся value!
+   * Источник: https://react.dev/learn/sharing-state-between-components#controlled-and-uncontrolled-components
+   */
+  private transformUncontrolledAttributes(html: string): string {
+    let result = html;
+
+    for (const [htmlAttr, jsxAttr] of Object.entries(HtmlToJsxConverter.UNCONTROLLED_ATTR_MAP)) {
+      // Ищем теги input, select, textarea с этим атрибутом
+      const regex = new RegExp(
+        `<(${[...HtmlToJsxConverter.UNCONTROLLED_TAGS].join('|')})([^>]*?)\\s${htmlAttr}\\s*=\\s*["']([^"']*)["']`,
+        'gi',
+      );
+
+      result = result.replace(regex, (match, tag: string, before: string, value: string) => {
+        // Для input проверяем type
+        if (tag.toLowerCase() === 'input') {
+          const typeMatch = before.match(/type\s*=\s*["']([^"']*)["']/i);
+          const inputType = typeMatch?.[1]?.toLowerCase();
+
+          // Для submit/reset кнопок — value остаётся value
+          if (inputType && HtmlToJsxConverter.VALUE_ONLY_INPUTS.has(inputType)) {
+            return match;
+          }
+        }
+
+        // Заменяем value → defaultValue, checked → defaultChecked
+        return `<${tag}${before} ${jsxAttr}="${value}"`;
+      });
+    }
+
+    return result;
+  }
+
+  /**
+   * Трансформирует textarea: children → defaultValue
+   *
+   * В React антипаттерн: <textarea>text</textarea>
+   * Правильно: <textarea defaultValue="text" />
+   *
+   * Источник: https://react.dev/reference/react-dom/components/textarea
+   */
+  private transformTextarea(html: string): string {
+    return html.replace(
+      /<textarea([^>]*)>([\s\S]*?)<\/textarea>/gi,
+      (_, attrs: string, content: string) => {
+        const trimmedContent = content.trim();
+
+        // Если контент пустой — оставляем как есть
+        if (!trimmedContent) {
+          return `<textarea${attrs}></textarea>`;
+        }
+
+        // Экранируем кавычки
+        const escapedContent = trimmedContent.replace(/"/g, '&quot;');
+
+        return `<textarea${attrs} defaultValue="${escapedContent}"></textarea>`;
+      },
+    );
+  }
+
+  /**
+   * Трансформирует boolean атрибуты
+   *
+   * HTML: <input disabled="disabled">
+   * React: <input disabled />
+   *
+   * Источник: https://react.dev/reference/react-dom/components/common
+   */
+  private transformBooleanAttributes(html: string): string {
+    let result = html;
+
+    for (const attr of HtmlToJsxConverter.BOOLEAN_ATTRIBUTES) {
+      // disabled="disabled" или disabled="true" → disabled
+      const quotedRegex = new RegExp(`\\s${attr}\\s*=\\s*["'](?:${attr}|true|)["']`, 'gi');
+      result = result.replace(quotedRegex, ` ${attr}`);
+
+      // disabled="" → disabled (пустая строка тоже true)
+      const emptyRegex = new RegExp(`\\s${attr}\\s*=\\s*["']["']`, 'gi');
+      result = result.replace(emptyRegex, ` ${attr}`);
     }
 
     return result;

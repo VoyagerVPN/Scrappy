@@ -27,7 +27,7 @@ import type { CssRewriter } from '@assets/CssRewriter';
 
 // Crawler layer
 import type { PageHandler } from '@crawler/handlers/PageHandler';
-import type { CrawleeAdapter } from '@crawler/CrawleeAdapter';
+import type { HybridCrawler } from '@crawler/HybridCrawler';
 import type { CrawlerOrchestrator } from '@crawler/CrawlerOrchestrator';
 import type { CdpNetworkCapture } from '@crawler/interceptors/CdpNetworkCapture';
 
@@ -35,7 +35,7 @@ import type { CdpNetworkCapture } from '@crawler/interceptors/CdpNetworkCapture'
 import type { IHtmlComponentDetector, IBrandingExtractor, ICssTokenExtractor, ITailwindMapper } from '@analysis/interfaces';
 
 // Generation layer
-import type { ISanitizer, IHtmlTransformer, IComponentBuilder, IProjectBundler } from '@generation/interfaces';
+import type { ISanitizer, IHtmlTransformer, IComponentBuilder, IProjectBundler, ISectionSplitter } from '@generation/interfaces';
 import type { SvgToJsxTransformer } from '@generation/transformers/SvgToJsxTransformer';
 import type { StyleToObjectConverter } from '@generation/transformers/StyleToObjectConverter';
 import type { EventHandlerExtractor } from '@generation/transformers/EventHandlerExtractor';
@@ -77,7 +77,7 @@ export interface CrawlerLayerScope {
   animationHandler: IAnimationHandler;
   outputWriter: IOutputWriter;
   pageHandler: PageHandler;
-  crawleeAdapter: CrawleeAdapter;
+  hybridCrawler: HybridCrawler;
   orchestrator: CrawlerOrchestrator;
 }
 
@@ -118,6 +118,7 @@ export interface GenerationLayerScope {
   componentBuilder: IComponentBuilder;
   importResolver: ImportResolver;
   projectBundler: IProjectBundler;
+  sectionSplitter: ISectionSplitter;
 }
 
 /**
@@ -131,15 +132,15 @@ export interface Container extends CoreServicesScope {
   assetUrlRegistry: AssetUrlRegistry;
   cssAnalyzer: CssAnalyzer;
   cssRewriter: CssRewriter;
-  
+
   // Crawler layer
+  hybridCrawler: HybridCrawler;
   resourceInterceptor: IResourceInterceptor;
   cdpCapture: CdpNetworkCapture | null;
   mediaExtractor: IMediaExtractor;
   animationHandler: IAnimationHandler;
   outputWriter: IOutputWriter;
   pageHandler: PageHandler;
-  crawleeAdapter: CrawleeAdapter;
   orchestrator: CrawlerOrchestrator;
   requestFilter: IRequestFilter;
   

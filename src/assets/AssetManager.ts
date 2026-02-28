@@ -3,6 +3,10 @@
  * 
  * Фасад для управления ассетами.
  * Координирует Registry, Downloader и PathResolver.
+ * 
+ * Performance:
+ * - Параллельное скачивание с лимитом конкурентности
+ * - Batching для оптимизации сетевых запросов
  */
 
 import type { IAssetManager } from '@core/interfaces/IAssetManager';
@@ -11,9 +15,22 @@ import type { ILogger } from '@core/interfaces/ILogger';
 import type { AssetRegistry, AssetDownloaderFunction, AssetPathResolverFunction } from './AssetRegistry';
 
 /**
+ * Опции для batch скачивания
+ */
+interface BatchDownloadOptions {
+  /** Максимальное количество параллельных запросов */
+  concurrency?: number;
+  /** Callback для прогресса */
+  onProgress?: (completed: number, total: number) => void;
+}
+
+/**
  * Менеджер ассетов — фасад для всех операций с ассетами
  */
 export class AssetManager implements IAssetManager {
+  /** Лимит параллельных скачиваний */
+  private readonly maxConcurrency: number = 10;
+
   constructor(
     private readonly registry: AssetRegistry,
     private readonly downloader: AssetDownloaderFunction,
@@ -28,6 +45,63 @@ export class AssetManager implements IAssetManager {
   register(url: string): Promise<string> {
     this.logger.info('Registering asset', { url });
     return this.registry.register(url);
+  }
+
+  /**
+   * Скачивает несколько ассетов параллельно с лимитом конкурентности
+   * 
+   * @param urls - список URL для скачивания
+   * @param options - опции включая лимит параллельности
+   * @returns Map URL → локальный путь
+   */
+  async downloadBatch(
+    urls: string[], 
+    options?: BatchDownloadOptions
+  ): Promise<Map<string, string>> {
+    const concurrency = options?.concurrency ?? this.maxConcurrency;
+    const results = new Map<string, string>();
+    let completed = 0;
+    
+    this.logger.info('Starting batch download', { 
+      count: urls.length, 
+      concurrency 
+    });
+    
+    // Разбиваем на батчи
+    for (let i = 0; i < urls.length; i += concurrency) {
+      const batch = urls.slice(i, i + concurrency);
+      
+      // Скачиваем параллельно
+      const batchResults = await Promise.allSettled(
+        batch.map(async url => {
+          try {
+            const localPath = await this.registry.register(url);
+            return { url, localPath, success: true };
+          } catch (error) {
+            return { url, localPath: undefined, success: false, error };
+          }
+        })
+      );
+      
+      // Собираем результаты
+      for (const result of batchResults) {
+        if (result.status === 'fulfilled' && result.value.success) {
+          results.set(result.value.url, result.value.localPath!);
+        }
+        completed++;
+        
+        if (options?.onProgress) {
+          options.onProgress(completed, urls.length);
+        }
+      }
+    }
+    
+    this.logger.info('Batch download completed', { 
+      total: urls.length, 
+      successful: results.size 
+    });
+    
+    return results;
   }
 
   /**

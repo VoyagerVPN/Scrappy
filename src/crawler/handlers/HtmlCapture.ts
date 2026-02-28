@@ -25,6 +25,8 @@ export interface HtmlCaptureResult {
   cleanupStats: {
     hiddenDuplicatesRemoved: number;
     stylesReset: number;
+    slotMachineContainersFound?: number;
+    slotMachinesCleaned?: number;
   };
   /** Количество изменений анимации */
   animationChanges: number;
@@ -47,12 +49,13 @@ export class HtmlCapture {
     // 1. Выполняем DOM cleanup в контексте браузера
     const cleanupResult = await DomCleanup.execute(page);
     
-    if (cleanupResult.hiddenDuplicatesRemoved > 0 || cleanupResult.inlineStylesReset > 0) {
-      this.logger.info('DOM cleanup executed', {
-        hiddenDuplicatesRemoved: cleanupResult.hiddenDuplicatesRemoved,
-        stylesReset: cleanupResult.inlineStylesReset,
-      });
-    }
+    // Логируем результат cleanup
+    this.logger.info('DOM cleanup result', {
+      hiddenDuplicatesRemoved: cleanupResult.hiddenDuplicatesRemoved,
+      stylesReset: cleanupResult.inlineStylesReset,
+      slotMachineContainersFound: cleanupResult.slotMachineContainersFound ?? 0,
+      slotMachinesCleaned: cleanupResult.slotMachinesCleaned ?? 0,
+    });
 
     // 2. Захватываем HTML после cleanup
     const html = await page.content();
@@ -72,6 +75,8 @@ export class HtmlCapture {
       cleanupStats: {
         hiddenDuplicatesRemoved: cleanupResult.hiddenDuplicatesRemoved,
         stylesReset: cleanupResult.inlineStylesReset,
+        slotMachineContainersFound: cleanupResult.slotMachineContainersFound ?? 0,
+        slotMachinesCleaned: cleanupResult.slotMachinesCleaned ?? 0,
       },
       animationChanges: resetResult.changes.length,
     };

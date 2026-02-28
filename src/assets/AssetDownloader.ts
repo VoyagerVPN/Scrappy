@@ -13,6 +13,7 @@ import type { AssetDownloadResult, AssetEntry } from '@core/types/asset.types';
 import type { AssetPathOptions } from '@core/types/output.types';
 import { resolveAssetPath } from './AssetPathResolver';
 import type { ILogger } from '@core/interfaces/ILogger';
+import type { DomainRateLimiter } from '@core/concurrency/DomainRateLimiter';
 
 /**
  * Опции для скачивания ассета
@@ -22,6 +23,8 @@ export interface DownloadOptions extends AssetPathOptions {
   timeout?: number;
   /** Logger для вывода сообщений */
   logger?: ILogger;
+  /** Per-domain rate limiter (опционально) */
+  rateLimiter?: DomainRateLimiter;
 }
 
 /**
@@ -39,6 +42,21 @@ interface DownloadSuccess {
  * @param options - опции включая baseUrl для canonical CDN detection
  */
 export async function downloadAsset(
+  url: string,
+  options?: DownloadOptions
+): Promise<AssetDownloadResult> {
+  // Если предоставлен rate limiter, используем его
+  if (options?.rateLimiter) {
+    return options.rateLimiter.run(url, () => downloadAssetInternal(url, options));
+  }
+  
+  return downloadAssetInternal(url, options);
+}
+
+/**
+ * Внутренняя функция скачивания (без rate limiting)
+ */
+async function downloadAssetInternal(
   url: string,
   options?: DownloadOptions
 ): Promise<AssetDownloadResult> {

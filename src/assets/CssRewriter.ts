@@ -9,6 +9,8 @@
  * - Удаление sourceMappingURL комментариев
  * 
  * Согласно kimi5.md - использует PostCSS для безопасного парсинга CSS.
+ * 
+ * ВАЖНО: Все конвертации путей выполняются через UnifiedPathService.
  */
 
 import postcss from 'postcss';
@@ -17,7 +19,8 @@ import fs from 'fs/promises';
 import path from 'path';
 import type { AssetUrlRegistry } from './AssetUrlRegistry';
 import type { ILogger } from '@core/interfaces/ILogger';
-import { PathNormalizationService } from '@core/utils/PathNormalizationService';
+import { UnifiedPathService } from '@core/utils/UnifiedPathService';
+import { CssPathResolver } from './CssPathResolver';
 
 /**
  * Результат извлечения URL из @import
@@ -31,16 +34,28 @@ interface ImportUrl {
  * CSS Rewriter - переписывает url() на локальные пути
  */
 export class CssRewriter {
+  private readonly pathResolver: CssPathResolver;
+
   constructor(
     private readonly registry: AssetUrlRegistry,
     private readonly logger: ILogger,
     private readonly outputDir: string,
-  ) {}
+  ) {
+    this.pathResolver = new CssPathResolver(registry, logger);
+  }
 
   /**
    * Переписывает CSS файл с обработкой @import и url()
+   * 
+   * @param cssPath - ОТНОСИТЕЛЬНЫЙ путь от outputDir (нужен для корректного вычисления url())
+   * @param cssBaseUrl - Базовый URL оригинального CSS файла
    */
   async rewriteFile(cssPath: string, cssBaseUrl: string): Promise<void> {
+    // Нормализуем cssPath к относительному виду (для корректного вычисления путей)
+    const relativeCssPath = path.isAbsolute(cssPath) 
+      ? path.relative(this.outputDir, cssPath) 
+      : cssPath;
+    
     const fullPath = path.isAbsolute(cssPath) ? cssPath : path.join(this.outputDir, cssPath);
     
     let css: string;
@@ -51,20 +66,21 @@ export class CssRewriter {
       return;
     }
 
-    this.logger.info('CssRewriter: processing file', { cssPath, cssBaseUrl, cssLength: css.length });
+    this.logger.info('CssRewriter: processing file', { cssPath: relativeCssPath, cssBaseUrl, cssLength: css.length });
 
     try {
-      const result = await this.processWithPostCSS(css, cssBaseUrl, fullPath);
+      // ВАЖНО: Передаём ОТНОСИТЕЛЬНЫЙ путь для корректного вычисления url()
+      const result = await this.processWithPostCSS(css, cssBaseUrl, relativeCssPath);
       await fs.writeFile(fullPath, result);
-      this.logger.info('CssRewriter: file processed successfully', { cssPath });
+      this.logger.info('CssRewriter: file processed successfully', { cssPath: relativeCssPath });
     } catch (error) {
       // Graceful degradation: fallback на regex
       this.logger.warn('PostCSS failed, using regex fallback', { 
-        path: cssPath, 
+        path: relativeCssPath, 
         error: error instanceof Error ? error.message : String(error) 
       });
       
-      const fallbackCss = this.fallbackRewrite(css, cssBaseUrl, fullPath);
+      const fallbackCss = this.fallbackRewrite(css, cssBaseUrl, relativeCssPath);
       await fs.writeFile(fullPath, fallbackCss);
     }
   }
@@ -200,49 +216,27 @@ export class CssRewriter {
           return;
         }
 
-        // Ищем localPath в registry
-        let localPath = this.registry.getLocalPath(absoluteUrl);
+        // Используем единый CssPathResolver вместо трёх fallback-ей
+        let localPath = this.pathResolver.resolve(absoluteUrl, baseUrl, cssPath);
 
-        // FALLBACK: Если не нашли по абсолютному URL, пробуем резолвить относительный путь напрямую
-        // Это нужно для путей типа ../../../assets/fonts/...
-        if (!localPath && originalUrl.startsWith('../')) {
-          // Извлекаем путь без ../
-          const cleanPath = originalUrl.replace(/^(?:\.\.\/)+/, '');
-          const possibleLocalPath = `assets/${cleanPath}`;
-
-          // Проверяем, есть ли такой путь в registry
-          // Используем baseUrl для конструирования абсолютного URL
-          try {
-            const possibleAbsoluteUrl = new URL(possibleLocalPath, baseUrl).href;
-            localPath = this.registry.getLocalPath(possibleAbsoluteUrl) ||
-                        this.registry.getLocalPath(`/${possibleLocalPath}`) ||
-                        this.registry.getLocalPath(possibleLocalPath);
-          } catch {
-            // Если baseUrl невалидный, пробуем относительные пути
-            localPath = this.registry.getLocalPath(`/${possibleLocalPath}`) ||
-                        this.registry.getLocalPath(possibleLocalPath);
-          }
-
-          if (localPath) {
-            this.logger.info('CssRewriter: resolved relative path via fallback', {
-              originalUrl,
-              possibleLocalPath,
-              localPath
-            });
-          }
+        // Если не нашли по absoluteUrl, пробуем originalUrl для относительных путей
+        if (!localPath && originalUrl !== absoluteUrl) {
+          localPath = this.pathResolver.resolve(originalUrl, baseUrl, cssPath);
         }
 
         if (localPath) {
-          // Вычисляем относительный путь от CSS файла к ассету
-          const relativePath = this.makeRelativePath(cssPath, localPath);
+          // Вычисляем путь от CSS файла к ассету
+          const webPath = this.makeRelativePath(cssPath, localPath);
           this.logger.info('CssRewriter: URL rewritten', { 
             originalUrl, 
             absoluteUrl, 
             localPath, 
-            relativePath,
+            webPath,
             cssPath 
           });
-          urlNode.value = `"${relativePath}"`;
+          // postcss-value-parser ожидает значение без кавычек для url()
+          // Парсер сам добавит кавычки при необходимости
+          urlNode.value = webPath;
           urlsRewritten++;
         } else {
           this.logger.warn('CssRewriter: local path not found', { 
@@ -267,15 +261,18 @@ export class CssRewriter {
   }
 
   /**
-   * Вычисляет относительный путь от CSS файла к ассету
+   * Вычисляет путь от CSS файла к ассету для url()
    *
-   * cssPath: assets/same-origin/css/style.css
-   * localPath: assets/same-origin/images/logo.png
-   * result: ../images/logo.png
+   * Использует UnifiedPathService для консистентной конвертации путей.
+   * По умолчанию возвращает абсолютный путь (с ведущим /), который
+   * работает независимо от глубины вложенности CSS файла.
+   *
+   * @param cssPath - путь к CSS файлу (относительный от outputDir)
+   * @param localPath - путь к ассету (относительный от outputDir)
+   * @returns WebPath для использования в url()
    */
   private makeRelativePath(cssPath: string, localPath: string): string {
-    // Используем централизованный сервис для корректного вычисления относительного пути
-    return PathNormalizationService.getRelativePath(cssPath, localPath);
+    return UnifiedPathService.toCssUrl(localPath, cssPath);
   }
 
   /**
@@ -289,8 +286,9 @@ export class CssRewriter {
           const absolute = new URL(urlPath, baseUrl).href;
           const local = this.registry.getLocalPath(absolute);
           if (local) {
-            const relative = this.makeRelativePath(cssPath, local);
-            return `url("${relative}")`;
+            // Используем UnifiedPathService для консистентности
+            const webPath = UnifiedPathService.toCssUrl(local, cssPath);
+            return `url("${webPath}")`;
           }
           return match;
         } catch {

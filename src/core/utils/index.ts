@@ -27,3 +27,11 @@ export {
   type WebPath,
   type NormalizeOptions,
 } from './PathNormalizationService';
+
+export {
+  UnifiedPathService,
+  toWebPath,
+  toCssUrl,
+  type PathContext,
+  type PathConversionOptions,
+} from './UnifiedPathService';

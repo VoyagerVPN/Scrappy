@@ -2,13 +2,18 @@
  * CDP Network Capture
  * 
  * SOLID: Single Responsibility Principle (SRP)
- * Использует Chrome DevTools Protocol для полного перехвата сетевых запросов.
+ * Использует Chrome DevTools Protocol для перехвата XHR/Fetch/WebSocket запросов.
  * 
- * Используется как дополнение к ResourceInterceptor для:
- * - Полного перехвата fetch/XHR запросов
- * - Захвата response bodies для любого content-type
- * - Перехвата WebSocket соединений
- * - Захвата запросов которые пропускает Playwright Route API
+ * Область ответственности (после разделения с ResourceInterceptor):
+ * - JSON API responses с embedded URLs
+ * - XHR/Fetch запросы общего назначения
+ * - WebSocket соединения
+ * - Streaming media (HLS, DASH)
+ * 
+ * НЕ отвечает за (ResourceInterceptor handles):
+ * - Изображения, шрифты, CSS, JS (glob pattern route)
+ * - WebGL/3D ресурсы (.glb, .gltf, textures) — fetch/xhr intercept в ResourceInterceptor
+ * - Audio/Video файлы — fetch/xhr intercept в ResourceInterceptor
  * 
  * Согласно исследованию web-archiving:
  * - CDP Fetch domain позволяет перехватывать на Response stage
@@ -20,10 +25,10 @@
 import type { Page, CDPSession } from 'playwright';
 import type { AssetRegistry } from '@assets/AssetRegistry';
 import type { ILogger } from '@core/interfaces/ILogger';
-import {
-  WEBGL_CONTENT_TYPES,
-  ALL_ASSET_EXTENSIONS,
-} from '@core/constants';
+import * as fs from 'fs';
+import * as path from 'path';
+import { isJsonContentType } from './ContentTypeDetector';
+import { extractUrlsFromJson } from './JsonUrlExtractor';
 
 /**
  * Захваченный ресурс
@@ -55,23 +60,13 @@ export interface CdpCaptureOptions {
 }
 
 /**
- * Content-types которые всегда захватываем (объединение из констант)
- */
-const CAPTURE_CONTENT_TYPES = [
-  ...WEBGL_CONTENT_TYPES,
-  'audio/',
-  'video/',
-  'model/',
-];
-
-/**
- * Default options
+ * Default options — фокус на XHR/Fetch/WebSocket для JSON API
  */
 const DEFAULT_CDP_OPTIONS: CdpCaptureOptions = {
   captureBodies: true,
-  maxBodySize: 50 * 1024 * 1024, // 50MB
+  maxBodySize: 10 * 1024 * 1024, // 10MB для JSON (обычно меньше)
   urlPatterns: ['*'],
-  resourceTypes: ['Document', 'Stylesheet', 'Image', 'Media', 'Font', 'Script', 'XHR', 'Fetch', 'WebSocket', 'Other'],
+  resourceTypes: ['XHR', 'Fetch', 'WebSocket', 'Other'],
 };
 
 /**
@@ -84,8 +79,15 @@ export class CdpNetworkCapture {
   private readonly resources: Map<string, CapturedResource> = new Map();
   private readonly pendingUrls = new Set<string>();
   private capturedCount = 0;
+  
+  /** Счётчик URL извлечённых из JSON API responses */
+  private jsonExtractedCount = 0;
+  
   private isAttached = false;
   private readonly options: Required<CdpCaptureOptions>;
+  
+  /** Директория для сохранения захваченных ресурсов */
+  private outputDir: string | null = null;
 
   constructor(
     private readonly assetRegistry: AssetRegistry,
@@ -136,8 +138,8 @@ export class CdpNetworkCapture {
       this.isAttached = true;
       
       this.logger.info('CDP network capture attached', {
-        features: ['network', 'fetch-response', 'body-capture'],
-        options: this.options.captureBodies ? 'with-bodies' : 'headers-only',
+        features: ['xhr-fetch', 'json-api', 'url-extraction'],
+        resourceTypes: this.options.resourceTypes,
       });
     } catch (error) {
       this.logger.error('Failed to attach CDP capture', error instanceof Error ? error : new Error(String(error)));
@@ -176,6 +178,72 @@ export class CdpNetworkCapture {
   getCapturedCount(): number {
     return this.capturedCount;
   }
+  
+  /**
+   * Возвращает количество URL извлечённых из JSON API responses
+   */
+  getJsonExtractedCount(): number {
+    return this.jsonExtractedCount;
+  }
+  
+  /**
+   * Устанавливает директорию для сохранения ресурсов
+   */
+  setOutputDirectory(dir: string): void {
+    this.outputDir = dir;
+  }
+  
+  /**
+   * Сохраняет захваченные ресурсы на диск
+   * Возвращает Map: URL -> localPath
+   * 
+   * @param pathResolver - функция для получения локального пути из URL
+   */
+  async saveCapturedResources(
+    pathResolver: (url: string) => string,
+  ): Promise<Map<string, string>> {
+    const results = new Map<string, string>();
+    
+    if (!this.outputDir) {
+      this.logger.warn('Output directory not set, skipping CDP resource save');
+      return results;
+    }
+    
+    for (const [url, resource] of this.resources) {
+      if (!resource.body) continue;
+      
+      try {
+        const localPath = pathResolver(url);
+        const fullPath = path.join(this.outputDir, localPath);
+        
+        // Валидация пути (защита от path traversal)
+        const normalizedFull = path.normalize(fullPath);
+        const normalizedOutput = path.normalize(this.outputDir);
+        if (!normalizedFull.startsWith(normalizedOutput)) {
+          this.logger.warn('Path traversal attempt blocked', { url, localPath });
+          continue;
+        }
+        
+        // Ensure directory exists
+        await fs.promises.mkdir(path.dirname(fullPath), { recursive: true });
+        
+        // Write body to file
+        await fs.promises.writeFile(fullPath, resource.body);
+        
+        results.set(url, localPath);
+        
+        this.logger.info('CDP resource saved to disk', {
+          url,
+          localPath,
+          size: resource.body.length,
+        });
+      } catch (error) {
+        this.logger.error('Failed to save CDP resource', error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+    
+    return results;
+  }
 
   /**
    * Возвращает pending URLs для скачивания
@@ -200,6 +268,7 @@ export class CdpNetworkCapture {
     this.resources.clear();
     this.pendingUrls.clear();
     this.capturedCount = 0;
+    this.jsonExtractedCount = 0;
 
     return urls;
   }
@@ -211,6 +280,7 @@ export class CdpNetworkCapture {
     this.resources.clear();
     this.pendingUrls.clear();
     this.capturedCount = 0;
+    this.jsonExtractedCount = 0;
   }
 
   /**
@@ -265,7 +335,8 @@ export class CdpNetworkCapture {
   /**
    * Обрабатывает Fetch.requestPaused
    * 
-   * Это основное место для перехвата response bodies
+   * Это основное место для перехвата JSON API response bodies
+   * и извлечения URLs из JSON контента.
    */
   private async handleRequestPaused(params: unknown): Promise<void> {
     const event = params as {
@@ -290,80 +361,61 @@ export class CdpNetworkCapture {
     );
     const contentType = contentTypeHeader?.value || '';
 
-    // Проверяем, нужно ли захватывать
-    if (!this.shouldCapture(request.url, contentType)) {
-      await this.continueRequest(requestId);
-      return;
-    }
-
-    // Check if we should capture bodies
-    if (!this.options.captureBodies) {
-      // Just add URL without body
-      if (!this.assetRegistry.has(request.url)) {
-        this.pendingUrls.add(request.url);
-        this.capturedCount++;
-        
-        this.logger.info('CDP: Resource URL captured (no body)', {
-          url: request.url,
-          contentType,
-          resourceType,
-        });
-      }
+    // Фокус на JSON API responses
+    if (!isJsonContentType(contentType)) {
       await this.continueRequest(requestId);
       return;
     }
 
     try {
-      // Захватываем response body
+      // Захватываем response body для JSON
       const response = await this.client?.send('Fetch.getResponseBody', { requestId });
       
       if (response) {
         const body = response.body;
         const base64Encoded = response.base64Encoded;
 
-        // Создаём CapturedResource
-        const resource: CapturedResource = {
-          url: request.url,
-          method: request.method,
-          resourceType: resourceType || 'Unknown',
-          status: responseStatusCode,
-          contentType,
-          body: base64Encoded 
-            ? Buffer.from(body as string, 'base64')
-            : Buffer.from(body as string, 'utf-8'),
-          base64Encoded,
-          headers: this.headersToObject(responseHeaders || []),
-          timestamp: Date.now(),
-        };
+        // Декодируем body в строку
+        const bodyString = base64Encoded 
+          ? Buffer.from(body as string, 'base64').toString('utf-8')
+          : body as string;
 
-        // Проверяем размер body
-        if (resource.body && resource.body.length > this.options.maxBodySize) {
-          this.logger.warn('CDP: Response body too large, skipping', {
+        // Извлекаем URLs из JSON
+        const result = extractUrlsFromJson(bodyString, request.url, (u) => this.assetRegistry.has(u));
+        
+        if (result.count > 0) {
+          for (const extractedUrl of result.urls) {
+            this.pendingUrls.add(extractedUrl);
+            this.jsonExtractedCount++;
+          }
+          
+          this.logger.info('CDP: URLs extracted from JSON API response', {
             url: request.url,
-            size: resource.body.length,
-            maxSize: this.options.maxBodySize,
+            count: result.count,
+            resourceType,
           });
-        } else {
-          // Сохраняем ресурс
+        }
+
+        // Сохраняем JSON ресурс (опционально, для debugging)
+        if (this.options.captureBodies && bodyString.length <= this.options.maxBodySize) {
+          const resource: CapturedResource = {
+            url: request.url,
+            method: request.method,
+            resourceType: resourceType || 'XHR',
+            status: responseStatusCode,
+            contentType,
+            body: Buffer.from(bodyString, 'utf-8'),
+            base64Encoded: false,
+            headers: this.headersToObject(responseHeaders || []),
+            timestamp: Date.now(),
+          };
+          
           this.resources.set(request.url, resource);
           this.capturedCount++;
-
-          // Добавляем в pending URLs для скачивания
-          if (!this.assetRegistry.has(request.url)) {
-            this.pendingUrls.add(request.url);
-            
-            this.logger.info('CDP: Resource captured', {
-              url: request.url,
-              contentType,
-              size: resource.body?.length || 0,
-              resourceType,
-            });
-          }
         }
       }
     } catch (error) {
-      // Ошибка при получении body - продолжаем запрос
-      this.logger.info('CDP: Failed to get response body', {
+      this.logger.info('CDP: Failed to process JSON response', {
         url: request.url,
         error: error instanceof Error ? error.message : String(error),
       });
@@ -392,18 +444,10 @@ export class CdpNetworkCapture {
   }
 
   /**
-   * Проверяет, нужно ли захватывать ресурс
+   * Проверяет, нужно ли захватывать ресурс (только JSON API)
    */
-  private shouldCapture(url: string, contentType: string): boolean {
-    const lowerContentType = contentType.toLowerCase();
-
-    // Проверяем content-type
-    if (CAPTURE_CONTENT_TYPES.some(type => lowerContentType.includes(type.toLowerCase()))) {
-      return true;
-    }
-
-    // Проверяем по расширению URL (используем ALL_ASSET_EXTENSIONS из констант)
-    return ALL_ASSET_EXTENSIONS.some(ext => url.toLowerCase().endsWith(ext));
+  private shouldCapture(_url: string, contentType: string): boolean {
+    return isJsonContentType(contentType);
   }
 
   /**

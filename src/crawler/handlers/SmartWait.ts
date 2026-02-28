@@ -82,22 +82,29 @@ export async function waitForPageReady(
   
   // Phase 3: NetworkIdle (graceful degradation)
   // Для SPA/animated сайтов может не наступить - это нормально
-  try {
-    await page.waitForLoadState('networkidle', { timeout: cfg.networkIdleTimeout });
-    logger?.info('Page ready: networkidle');
-  } catch {
-    logger?.info('Network activity persists - expected for SPA/animated sites');
-  }
-  
-  // Phase 4: SPA Detection + Adaptive Delay
+  // Для Wix сайтов networkidle почти никогда не наступает - пропускаем
   let spaType: SpaType = 'static';
   try {
     spaType = await detectSpaType(page);
-    if (spaType !== 'static') {
-      logger?.info('SPA detected', { type: spaType });
-    }
   } catch {
     // Ignore detection errors
+  }
+  
+  // Пропускаем networkidle для Wix и Tilda - они имеют постоянную network активность
+  if (spaType !== 'wix' && spaType !== 'tilda') {
+    try {
+      await page.waitForLoadState('networkidle', { timeout: cfg.networkIdleTimeout });
+      logger?.info('Page ready: networkidle');
+    } catch {
+      logger?.info('Network activity persists - expected for SPA/animated sites');
+    }
+  } else {
+    logger?.info('Skipping networkidle for SPA platform', { spaType });
+  }
+  
+  // Phase 4: SPA Detection + Adaptive Delay
+  if (spaType !== 'static') {
+    logger?.info('SPA detected', { type: spaType });
   }
   
   const delay = SPA_DELAYS[spaType] ?? cfg.finalDelay;

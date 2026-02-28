@@ -22,7 +22,7 @@ import { CssRewriter } from '@assets/CssRewriter';
 import { CssAnalyzer } from '@assets/CssAnalyzer';
 import { OutputWriter } from '@output/OutputWriter';
 import { PageHandler } from '@crawler/handlers/PageHandler';
-import { CrawleeAdapter } from '@crawler/CrawleeAdapter';
+import { HybridCrawler } from '@crawler/HybridCrawler';
 import { CrawlerOrchestrator } from '@crawler/CrawlerOrchestrator';
 import { ResourceInterceptor } from '@crawler/interceptors/ResourceInterceptor';
 import { CdpNetworkCapture } from '@crawler/interceptors/CdpNetworkCapture';
@@ -121,6 +121,9 @@ export function createContainer(config: AppConfig): Container {
     logger,
   );
   
+  // Устанавливаем output directory для сохранения захваченных ресурсов
+  cdpCapture.setOutputDirectory(config.output.directory);
+  
   // 10. Создаём MediaExtractor (для audio/video)
   const mediaExtractor: IMediaExtractor = new AudioVideoExtractor(
     assetManager,
@@ -161,18 +164,25 @@ export function createContainer(config: AppConfig): Container {
     assetManager,
   );
   
-  // 14. Создаём crawler adapter (с DI)
-  const crawleeAdapter = new CrawleeAdapter(
-    pageHandler,
+  // 14. Создаём HybridCrawler (замена CrawleeAdapter)
+  const hybridCrawler = new HybridCrawler(
     logger,
+    assetUrlRegistry,
+    outputWriter,
+    assetManager,
     cdpCapture,
     resourceInterceptor,
+    {
+      preferredStrategy: config.crawler.strategy ?? 'auto',
+      enableFallback: true,
+    },
   );
-  
+
   // 15. Создаём orchestrator (с DI)
+  // Примечание: CrawlerOrchestrator должен быть обновлён для работы с HybridCrawler
   const orchestrator = new CrawlerOrchestrator(
     config.crawler,
-    crawleeAdapter,
+    hybridCrawler,  // Замена crawleeAdapter
     assetManager,
     outputWriter,
     logger,
@@ -194,7 +204,7 @@ export function createContainer(config: AppConfig): Container {
     animationHandler,
     outputWriter,
     pageHandler,
-    crawleeAdapter,
+    hybridCrawler,
     orchestrator,
     // Analysis modules
     componentDetector,

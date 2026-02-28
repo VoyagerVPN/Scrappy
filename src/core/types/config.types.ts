@@ -123,6 +123,9 @@ export interface CrawlerConfig {
   /** Максимальное количество запросов в минуту (default: 200) */
   maxRequestsPerMinute?: number;
 
+  /** SPA delay: задержка для JS рендеринга в ms */
+  spaDelayMs?: number;
+
   /** Включить мониторинг производительности (default: false) */
   enableMonitoring?: boolean;
 
@@ -131,6 +134,9 @@ export interface CrawlerConfig {
 
   /** Оставлять CPU на систему в % (default: 10) */
   cpuReservePercent?: number;
+
+  /** Стратегия краулинга (auto|static|spa) */
+  strategy?: 'auto' | 'static' | 'spa' | undefined;
 }
 
 /**
@@ -169,6 +175,8 @@ export interface CliOptions {
   includeSubdomains?: boolean;
   /** Глубина для внешних доменов */
   externalDepth?: number;
+  /** Стратегия краулинга */
+  strategy?: 'auto' | 'static' | 'spa' | undefined;
 }
 
 /**

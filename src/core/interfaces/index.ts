@@ -1,13 +1,23 @@
 /**
- * Реэкспорт всех интерфейсов
+ * @deprecated Используйте импорт из '@shared' или '@shared/interfaces'
+ *
+ * Этот файл оставлен для обратной совместимости.
+ * Все интерфейсы теперь находятся в src/shared/interfaces/
  */
 
-export type { ILogger } from './ILogger';
-export type { IAssetManager } from './IAssetManager';
-export type { IOutputWriter } from './IOutputWriter';
-export type { IPageHandler } from './IPageHandler';
-export type { ICrawler } from './ICrawler';
-export type { IResourceInterceptor } from './IResourceInterceptor';
-export type { IMediaExtractor, MediaExtractionResult } from './IMediaExtractor';
-export type { IAnimationHandler, AnimationWaitResult } from './IAnimationHandler';
-export type { IRequestFilter, FilterableResourceType } from './IRequestFilter';
+// Re-export из единого места
+export type {
+  ILogger,
+  LogEvent,
+  IAssetManager,
+  IOutputWriter,
+  IPageHandler,
+  ICrawler,
+  IResourceInterceptor,
+  IMediaExtractor,
+  MediaExtractionResult,
+  IAnimationHandler,
+  AnimationWaitResult,
+  IRequestFilter,
+  FilterableResourceType,
+} from '@shared';

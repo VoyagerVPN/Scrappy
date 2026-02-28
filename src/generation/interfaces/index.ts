@@ -1,15 +1,19 @@
 /**
- * Реэкспорт всех интерфейсов модуля генерации
+ * @deprecated Используйте импорт из '@shared' или '@shared/interfaces'
+ *
+ * Этот файл оставлен для обратной совместимости.
+ * Все интерфейсы теперь находятся в src/shared/interfaces/
  */
 
-// Типы из types.ts
+// Re-export из единого места
 export type {
   TransformResult,
   SanitizationResult,
-} from '../types';
-
-// Интерфейсы
-export type { IHtmlTransformer } from './IHtmlTransformer';
-export type { ISanitizer } from './ISanitizer';
-export type { IComponentBuilder } from './IComponentBuilder';
-export type { IProjectBundler } from './IProjectBundler';
+  IHtmlTransformer,
+  ISanitizer,
+  IComponentBuilder,
+  IProjectBundler,
+  ISectionSplitter,
+  HtmlSection,
+  SplitOptions,
+} from '@shared';

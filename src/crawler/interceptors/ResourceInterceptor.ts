@@ -4,14 +4,15 @@
  * SOLID: Single Responsibility Principle (SRP)
  * Перехватывает сетевые ресурсы через Playwright route/response API.
  * 
- * Используется для:
- * - WebGL текстур (Three.js, Babylon.js)
- * - 3D моделей (.glb, .gltf)
- * - Шейдеров (.glsl, .vert, .frag)
- * - Бинарных данных (.bin, .wasm)
- * - Шрифтов, изображений, etc.
+ * Область ответственности (после разделения с CdpNetworkCapture):
+ * - Изображения, шрифты, CSS, JS (через page.route с glob pattern)
+ * - WebGL/3D ресурсы (.glb, .gltf, textures) — через fetch/xhr intercept
+ * - Audio/Video файлы — через fetch/xhr intercept
+ * 
+ * НЕ отвечает за (CdpNetworkCapture handles):
  * - JSON API responses с embedded URLs
- * - Audio/Video файлов (new Audio(), AudioContext)
+ * - XHR/Fetch запросы общего назначения
+ * - WebSocket соединения
  * 
  * Согласно kimithreejs.md - Dual-Channel Interception:
  * - Primary: page.route() перехватывает запросы ДО отправки
@@ -25,20 +26,13 @@ import type { IResourceInterceptor } from '@core/interfaces/IResourceInterceptor
 import type { AssetRegistry } from '@assets/AssetRegistry';
 import type { ILogger } from '@core/interfaces/ILogger';
 import type { IRequestFilter } from '@core/interfaces/IRequestFilter';
-import {
-  ASSET_EXTENSIONS_WITHOUT_DOT,
-  WEBGL_CONTENT_TYPES,
-  AUDIO_CONTENT_TYPES,
-  VIDEO_CONTENT_TYPES,
-  JSON_CONTENT_TYPES,
-} from '@core/constants';
+import { ASSET_EXTENSIONS_WITHOUT_DOT } from '@core/constants';
 import { ASSET_DOWNLOAD_LIMITER } from '@core/concurrency';
-import { resolveUrl } from '@core/utils';
-
-/**
- * URL pattern для поиска в JSON
- */
-const URL_PATTERN = /https?:\/\/[^\s"\'<>]+\.(png|jpg|jpeg|webp|svg|gif|glb|gltf|ktx2|dds|hdr|bin|buf|woff2?|ttf|otf|mp3|wav|mp4|webm|ogg|m4a|aac|flac|json|exr)/gi;
+import { 
+  isWebGlContentType, 
+  isAudioContentType, 
+  isVideoContentType 
+} from './ContentTypeDetector';
 
 /**
  * Создаёт glob паттерн для route
@@ -55,19 +49,25 @@ function createRoutePattern(): string {
 export class ResourceInterceptor implements IResourceInterceptor {
   /** Очередь URL для отложенного скачивания */
   private readonly pendingUrls = new Set<string>();
-  
+
+  /** Map для отслеживания range requests: canonical URL -> content-length */
+  private readonly rangeRequests = new Map<string, number>();
+
+  /** Множество уже обработанных canonical URLs (для deduplication) */
+  private readonly processedRangeUrls = new Set<string>();
+
   /** Счётчик захваченных ресурсов */
   private capturedCount = 0;
-  
-  /** Счётчик URL извлечённых из JSON */
-  private jsonExtractedCount = 0;
-  
+
   /** Счётчик audio ресурсов */
   private audioCapturedCount = 0;
-  
+
+  /** Счётчик video ресурсов */
+  private videoCapturedCount = 0;
+
   /** Flag для отслеживания инициализации */
   private isAttached = false;
-  
+
   /** Текущая страница */
   private currentPage: Page | null = null;
 
@@ -107,7 +107,7 @@ export class ResourceInterceptor implements IResourceInterceptor {
     
     this.logger.info('Resource interceptor attached', { 
       pattern: createRoutePattern(),
-      features: ['assets', 'fetch/xhr', 'json-extraction', 'audio-capture']
+      features: ['assets', 'fetch/xhr-webgl', 'audio-capture', 'video-capture']
     });
   }
 
@@ -119,17 +119,17 @@ export class ResourceInterceptor implements IResourceInterceptor {
   }
 
   /**
-   * Возвращает количество URL извлечённых из JSON
-   */
-  getJsonExtractedCount(): number {
-    return this.jsonExtractedCount;
-  }
-
-  /**
    * Возвращает количество захваченных audio ресурсов
    */
   getAudioCapturedCount(): number {
     return this.audioCapturedCount;
+  }
+
+  /**
+   * Возвращает количество захваченных video ресурсов
+   */
+  getVideoCapturedCount(): number {
+    return this.videoCapturedCount;
   }
 
   /**
@@ -138,8 +138,8 @@ export class ResourceInterceptor implements IResourceInterceptor {
   reset(): void {
     this.pendingUrls.clear();
     this.capturedCount = 0;
-    this.jsonExtractedCount = 0;
     this.audioCapturedCount = 0;
+    this.videoCapturedCount = 0;
     this.isAttached = false;
   }
 
@@ -150,18 +150,19 @@ export class ResourceInterceptor implements IResourceInterceptor {
     const urls = Array.from(this.pendingUrls);
     this.pendingUrls.clear();
     
-    if (urls.length === 0) {
+    if (urls.length === 0 && this.rangeRequests.size === 0) {
       this.logger.info('No pending downloads to flush');
       return;
     }
     
     this.logger.info('Flushing pending downloads', { 
       count: urls.length,
-      fromJson: this.jsonExtractedCount,
+      rangeRequests: this.rangeRequests.size,
       audioCount: this.audioCapturedCount,
+      videoCount: this.videoCapturedCount,
     });
     
-    // Скачиваем параллельно с throttling через p-limit
+    // Скачиваем обычные ресурсы параллельно с throttling через p-limit
     const promises = urls.map(url => 
       ASSET_DOWNLOAD_LIMITER(() => this.assetRegistry.register(url).catch(error => {
         this.logger.warn('Failed to download captured resource', { 
@@ -172,6 +173,38 @@ export class ResourceInterceptor implements IResourceInterceptor {
     );
     
     await Promise.all(promises);
+    
+    // === Process Range Requests: Download full videos ===
+    for (const [canonicalUrl, expectedSize] of this.rangeRequests) {
+      if (!this.assetRegistry.has(canonicalUrl)) {
+        this.logger.info('Downloading full video from range request', {
+          url: canonicalUrl,
+          expectedSize,
+        });
+        
+        try {
+          const localPath = await ASSET_DOWNLOAD_LIMITER(() =>
+            this.assetRegistry.register(canonicalUrl)
+          );
+          
+          this.logger.info('Full video downloaded', {
+            url: canonicalUrl,
+            localPath,
+            expectedSize,
+          });
+        } catch (error) {
+          this.logger.error('Failed to download full video', error instanceof Error ? error : new Error(String(error)));
+        }
+      } else {
+        this.logger.info('Video already registered, skipping range request', {
+          url: canonicalUrl,
+        });
+      }
+    }
+    
+    // Clear range request tracking
+    this.rangeRequests.clear();
+    this.processedRangeUrls.clear();
     
     this.logger.info('Pending downloads completed', { count: urls.length });
   }
@@ -241,13 +274,17 @@ export class ResourceInterceptor implements IResourceInterceptor {
   }
 
   /**
-   * Подключает fetch/XHR interceptor для JSON responses и binary
+   * Подключает fetch/XHR interceptor для WebGL, Audio, Video ресурсов
    * 
-   * Перехватывает API calls и извлекает URLs из JSON
-   * Также захватывает audio/binary responses
+   * ВАЖНО: Этот метод перехватывает ТОЛЬКО бинарные/медиа контенты через fetch/xhr.
+   * JSON API responses обрабатываются CdpNetworkCapture.
+   * 
+   * Three.js/Babylon.js используют fetch для загрузки:
+   * - .glb, .gltf (3D models)
+   * - .bin (binary data)
+   * - textures (png, jpg, ktx2, dds)
    */
   private async attachFetchInterceptor(page: Page): Promise<void> {
-    // Перехватываем все запросы для анализа fetch/XHR
     await page.route('**/*', async (route) => {
       const request = route.request();
       const url = request.url();
@@ -259,28 +296,37 @@ export class ResourceInterceptor implements IResourceInterceptor {
         return;
       }
       
+      // Проверяем фильтр для пропуска нежелательных URL (streaming, xjs и т.д.)
+      if (this.requestFilter?.shouldSkip(url, resourceType)) {
+        const reason = this.requestFilter.getSkipReason(url);
+        this.logger.info('Skipping filtered URL in fetch interceptor', { url, reason });
+        await route.continue();
+        return;
+      }
+      
       try {
         // Получаем response с увеличенным timeout для больших файлов
         const response = await route.fetch({ timeout: 120000 });
         const contentType = response.headers()['content-type'] || '';
         
-        // Анализируем JSON responses
-        if (this.isJsonContentType(contentType)) {
-          const text = await response.text();
-          const extractedCount = this.extractUrlsFromJson(text, url);
-          
-          if (extractedCount > 0) {
-            this.logger.info('URLs extracted from JSON response', {
+        // Захватываем WebGL/3D контент (Three.js/Babylon.js assets)
+        if (isWebGlContentType(contentType)) {
+          if (!this.assetRegistry.has(url)) {
+            this.pendingUrls.add(url);
+            this.capturedCount++;
+            
+            this.logger.info('WebGL/3D resource captured via fetch interceptor', {
               url,
-              count: extractedCount,
+              contentType,
+              resourceType,
             });
           }
-          
-          // Возвращаем оригинальный response
           await route.fulfill({ response });
-        } 
+          return;
+        }
+        
         // Захватываем audio content через fetch/XHR
-        else if (this.isAudioContentType(contentType)) {
+        if (isAudioContentType(contentType)) {
           if (!this.assetRegistry.has(url)) {
             this.pendingUrls.add(url);
             this.audioCapturedCount++;
@@ -292,11 +338,14 @@ export class ResourceInterceptor implements IResourceInterceptor {
             });
           }
           await route.fulfill({ response });
+          return;
         }
+        
         // Захватываем video content через fetch/XHR
-        else if (this.isVideoContentType(contentType)) {
+        if (isVideoContentType(contentType)) {
           if (!this.assetRegistry.has(url)) {
             this.pendingUrls.add(url);
+            this.videoCapturedCount++;
             this.capturedCount++;
             
             this.logger.info('Video captured via fetch interceptor', {
@@ -305,23 +354,19 @@ export class ResourceInterceptor implements IResourceInterceptor {
             });
           }
           await route.fulfill({ response });
-        }
-        else {
-          // Не JSON/Audio/Video - просто продолжаем
-          await route.fulfill({ response });
+          return;
         }
         
+        // JSON API responses - НЕ обрабатываем здесь!
+        // CdpNetworkCapture отвечает за JSON extraction
+        // Просто продолжаем запрос без захвата
+        await route.fulfill({ response });
+        
       } catch (error) {
-        this.logger.warn('Fetch interceptor error, adding to fallback queue', { 
+        this.logger.warn('Fetch interceptor error, continuing request', { 
           url, 
           error: error instanceof Error ? error.message : String(error) 
         });
-        
-        // Fallback: добавляем URL в pending для повторного скачивания
-        if (!this.assetRegistry.has(url)) {
-          this.pendingUrls.add(url);
-          this.capturedCount++;
-        }
         
         await route.continue();
       }
@@ -329,7 +374,26 @@ export class ResourceInterceptor implements IResourceInterceptor {
   }
 
   /**
+   * Извлекает canonical URL из URL с Range параметрами
+   * Удаляет query-параметры связанные с range запросами
+   */
+  private extractCanonicalUrl(url: string): string {
+    try {
+      const parsed = new URL(url);
+      // Remove range-related query params
+      parsed.searchParams.delete('range');
+      parsed.searchParams.delete('start');
+      parsed.searchParams.delete('end');
+      return parsed.origin + parsed.pathname;
+    } catch {
+      return url.split('?')[0] ?? url;
+    }
+  }
+
+  /**
    * Подключает response listener для пропущенных ресурсов
+   * 
+   * Fallback для WebGL/audio/video, которые не были перехвачены через route.
    */
   private attachResponseListener(page: Page): void {
     page.on('response', async (response) => {
@@ -341,12 +405,30 @@ export class ResourceInterceptor implements IResourceInterceptor {
       // Пропускаем ошибки
       if (status >= 400) return;
       
+      // === Range Request Detection (status 206) ===
+      // Видео/аудио файлы могут запрашиваться чанками через Range header
+      if (status === 206 && isVideoContentType(contentType)) {
+        const canonicalUrl = this.extractCanonicalUrl(url);
+        const contentLength = parseInt(headers['content-length'] || '0', 10);
+        
+        if (!this.processedRangeUrls.has(canonicalUrl)) {
+          this.rangeRequests.set(canonicalUrl, contentLength);
+          this.processedRangeUrls.add(canonicalUrl);
+          this.logger.info('Range request detected for video', {
+            canonicalUrl,
+            contentLength,
+            originalUrl: url,
+          });
+        }
+        return; // Skip adding to pendingUrls - will be downloaded fully in flush
+      }
+      
       // Проверяем по content-type для пропущенных WebGL ресурсов
-      if (this.isWebGlContentType(contentType) && !this.assetRegistry.has(url)) {
+      if (isWebGlContentType(contentType) && !this.assetRegistry.has(url)) {
         this.pendingUrls.add(url);
         this.capturedCount++;
         
-        this.logger.info('Resource captured via response', { 
+        this.logger.info('WebGL/3D resource captured via response', { 
           url, 
           contentType,
           status 
@@ -354,7 +436,7 @@ export class ResourceInterceptor implements IResourceInterceptor {
       }
       
       // Проверяем audio content-type
-      if (this.isAudioContentType(contentType) && !this.assetRegistry.has(url)) {
+      if (isAudioContentType(contentType) && !this.assetRegistry.has(url)) {
         this.pendingUrls.add(url);
         this.audioCapturedCount++;
         this.capturedCount++;
@@ -367,8 +449,9 @@ export class ResourceInterceptor implements IResourceInterceptor {
       }
       
       // Проверяем video content-type
-      if (this.isVideoContentType(contentType) && !this.assetRegistry.has(url)) {
+      if (isVideoContentType(contentType) && !this.assetRegistry.has(url)) {
         this.pendingUrls.add(url);
+        this.videoCapturedCount++;
         this.capturedCount++;
         
         this.logger.info('Video captured via response listener', { 
@@ -378,125 +461,8 @@ export class ResourceInterceptor implements IResourceInterceptor {
         });
       }
       
-      // Дополнительно проверяем JSON responses которые не были перехвачены через route
-      if (this.isJsonContentType(contentType)) {
-        try {
-          const text = await response.text();
-          this.extractUrlsFromJson(text, url);
-        } catch {
-          // Игнорируем ошибки парсинга
-        }
-      }
+      // JSON API responses обрабатываются CdpNetworkCapture
+      // НЕ извлекаем URLs из JSON здесь
     });
-  }
-
-  /**
-   * Проверяет, является ли content-type WebGL-связанным
-   */
-  private isWebGlContentType(contentType: string): boolean {
-    const lower = contentType.toLowerCase();
-    return WEBGL_CONTENT_TYPES.some(type => lower.includes(type));
-  }
-
-  /**
-   * Проверяет, является ли content-type audio
-   */
-  private isAudioContentType(contentType: string): boolean {
-    const lower = contentType.toLowerCase();
-    return AUDIO_CONTENT_TYPES.some(type => lower.includes(type)) ||
-           lower.startsWith('audio/');
-  }
-
-  /**
-   * Проверяет, является ли content-type video
-   */
-  private isVideoContentType(contentType: string): boolean {
-    const lower = contentType.toLowerCase();
-    return VIDEO_CONTENT_TYPES.some(type => lower.includes(type)) ||
-           lower.startsWith('video/');
-  }
-
-  /**
-   * Проверяет, является ли content-type JSON
-   */
-  private isJsonContentType(contentType: string): boolean {
-    const lower = contentType.toLowerCase();
-    return JSON_CONTENT_TYPES.some(type => lower.includes(type));
-  }
-
-  /**
-   * Извлекает URLs из JSON text
-   * 
-   * Ищет URL паттерны в строковом представлении JSON
-   */
-  private extractUrlsFromJson(jsonText: string, baseUrl: string): number {
-    let count = 0;
-    
-    try {
-      // Прямой поиск URL паттернов в JSON
-      const matches = jsonText.match(URL_PATTERN);
-      
-      if (matches) {
-        for (const url of matches) {
-          // Резолвим относительные URL
-          const absoluteUrl = resolveUrl(url, baseUrl);
-          
-          if (absoluteUrl && !this.assetRegistry.has(absoluteUrl)) {
-            this.pendingUrls.add(absoluteUrl);
-            this.jsonExtractedCount++;
-            count++;
-          }
-        }
-      }
-      
-      // Дополнительно парсим JSON для более глубокого анализа
-      const data = JSON.parse(jsonText);
-      const deepUrls = this.findUrlsInObject(data, baseUrl);
-      
-      for (const url of deepUrls) {
-        if (!this.assetRegistry.has(url)) {
-          this.pendingUrls.add(url);
-          this.jsonExtractedCount++;
-          count++;
-        }
-      }
-      
-    } catch {
-      // Invalid JSON или ошибка парсинга - игнорируем
-    }
-    
-    return count;
-  }
-
-  /**
-   * Рекурсивно ищет URLs в объекте
-   */
-  private findUrlsInObject(obj: unknown, baseUrl: string): string[] {
-    const urls: string[] = [];
-    
-    const traverse = (value: unknown): void => {
-      if (typeof value === 'string') {
-        // Проверяем, выглядит ли строка как URL
-        if (value.startsWith('http://') || value.startsWith('https://')) {
-          const absoluteUrl = resolveUrl(value, baseUrl);
-          if (absoluteUrl) {
-            urls.push(absoluteUrl);
-          }
-        } else if (value.startsWith('/assets/') || value.startsWith('/images/')) {
-          // Относительные пути к ассетам
-          const absoluteUrl = resolveUrl(value, baseUrl);
-          if (absoluteUrl) {
-            urls.push(absoluteUrl);
-          }
-        }
-      } else if (Array.isArray(value)) {
-        value.forEach(traverse);
-      } else if (typeof value === 'object' && value !== null) {
-        Object.values(value).forEach(traverse);
-      }
-    };
-    
-    traverse(obj);
-    return urls;
   }
 }

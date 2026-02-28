@@ -11,10 +11,39 @@
  */
 
 import { Command } from 'commander';
-import { resolve, basename } from 'path';
+import { resolve, basename, dirname } from 'path';
 import { CrawlerRunner } from '@core/CrawlerRunner';
 import type { LogEvent } from '@core/interfaces/ILogger';
-import { ScrapedProjectsManager } from '../main/ScrapedProjectsManager.js';
+import { ScrapedProjectsManager } from '@services/ProjectManager.js';
+
+/**
+ * Извлекает домен из URL и преобразует в slug
+ * example.com → example-com
+ * https://www.mysite.com/path → mysite-com
+ */
+function urlToSlug(urlString: string): string {
+  try {
+    const url = new URL(urlString);
+    // Убираем www. и преобразуем точки в дефисы
+    let hostname = url.hostname.replace(/^www\./, '');
+    // Заменяем точки на дефисы, убираем недопустимые символы
+    hostname = hostname.replace(/\./g, '-').replace(/[^a-z0-9-]/gi, '').toLowerCase();
+    return hostname || 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/**
+ * Генерирует имя папки для output в формате slug-YYYY-MM-DD-HH-mm-ss
+ */
+function generateOutputPath(urlString: string): string {
+  const slug = urlToSlug(urlString);
+  const now = new Date();
+  const date = now.toISOString().slice(0, 10); // YYYY-MM-DD
+  const time = now.toTimeString().slice(0, 8).replace(/:/g, '-'); // HH-mm-ss
+  return resolve('output', `${slug}-${date}-${time}`);
+}
 
 // Цвета для консоли
 const colors = {
@@ -69,23 +98,28 @@ program
   .command('scrape <url>')
   .description('Скраппинг сайта и сохранение в локальную папку')
   .option('-d, --depth <number>', 'Глубина краулинга (1-5)', '5')
-  .option('-o, --output <path>', 'Папка для сохранения', './scraped')
+  .option('-o, --output <path>', 'Папка для сохранения (по умолчанию: output/[slug]-[date]-[time])')
+  .option('-s, --strategy <type>', 'Стратегия краулинга (auto|static|spa)', 'auto')
   .option('-r, --react', 'Автоматически конвертировать в React после скраппинга', false)
   .option('--tailwind', 'Использовать Tailwind CSS при конвертации', true)
   .option('--no-tailwind', 'Не использовать Tailwind CSS')
   .action(async (url: string, options: {
     depth: string;
-    output: string;
+    output?: string;
+    strategy: string;
     react: boolean;
     tailwind: boolean;
   }) => {
     try {
       const depth = parseInt(options.depth, 10);
-      const outputDir = resolve(options.output);
+      // Если output не указан - генерируем автоматически
+      const outputDir = options.output ? resolve(options.output) : generateOutputPath(url);
+      const strategy = options.strategy as 'auto' | 'static' | 'spa';
 
       console.log(`\n${colors.cyan}🚀 Запуск скраппинга${colors.reset}`);
       console.log(`  URL: ${url}`);
       console.log(`  Глубина: ${depth}`);
+      console.log(`  Стратегия: ${strategy}`);
       console.log(`  Папка: ${outputDir}\n`);
 
       // Создаём runner
@@ -93,6 +127,7 @@ program
         url,
         depth,
         output: outputDir,
+        strategy,
       });
 
       // Подписываемся на события логгера
@@ -124,7 +159,7 @@ program
         console.log(`\n${colors.cyan}🔄 Конвертация в React...${colors.reset}`);
 
         const projectId = basename(result.outputDir);
-        const manager = new ScrapedProjectsManager(options.output, logger);
+        const manager = new ScrapedProjectsManager(dirname(result.outputDir), logger);
 
         const conversionResult = await manager.convertToReact(projectId, {
           useTailwind: options.tailwind,
@@ -176,7 +211,7 @@ program
       const result = await manager.convertToReact(project, {
         useTailwind: options.tailwind,
         overwrite: options.overwrite,
-        projectName: options.name,
+        ...(options.name !== undefined ? { projectName: options.name } : {}),
       });
 
       if (result.success) {
@@ -241,90 +276,6 @@ program
       console.log(`${colors.dim}Использование:${colors.reset}`);
       console.log(`  srappy convert <project>   # Конвертировать в React`);
       console.log(`  srappy convert <project> --overwrite   # Перегенерировать\n`);
-
-      process.exit(0);
-    } catch (error) {
-      console.error(`${colors.red}[ERROR]${colors.reset}`, error instanceof Error ? error.message : error);
-      process.exit(1);
-    }
-  });
-
-// ============================================================================
-// Backward compatibility: команда по умолчанию (без подкоманды)
-// ============================================================================
-program
-  .argument('[url]', 'URL сайта для скраппинга (backward compatibility)')
-  .option('-d, --depth <number>', 'Глубина краулинга (1-5)', '5')
-  .option('-o, --output <path>', 'Папка для сохранения', './scraped')
-  .option('-r, --react', 'Автоматически конвертировать в React', false)
-  .action(async (url: string | undefined, options: {
-    depth: string;
-    output: string;
-    react: boolean;
-  }) => {
-    // Если URL не передан, показываем help
-    if (!url) {
-      program.help();
-      return;
-    }
-
-    try {
-      const depth = parseInt(options.depth, 10);
-      const outputDir = resolve(options.output);
-
-      console.log(`\n${colors.cyan}🚀 Запуск скраппинга${colors.reset}`);
-      console.log(`  URL: ${url}`);
-      console.log(`  Глубина: ${depth}`);
-      console.log(`  Папка: ${outputDir}\n`);
-
-      const runner = new CrawlerRunner({
-        url,
-        depth,
-        output: outputDir,
-      });
-
-      const logger = runner.getLogger();
-
-      const logHandler = (event: LogEvent) => {
-        if (event.level === 'error') {
-          console.error(`${colors.red}✗${colors.reset} ${event.message}`);
-        } else if (event.level === 'warn') {
-          console.warn(`${colors.yellow}⚠${colors.reset} ${event.message}`);
-        }
-      };
-
-      logger.on('log', logHandler);
-
-      const result = await runner.run();
-
-      logger.off('log', logHandler);
-
-      console.log(`\n${colors.green}✓ Скраппинг завершён!${colors.reset}`);
-      console.log(`  Страниц: ${result.pagesScraped}`);
-      console.log(`  Ассетов: ${result.assetsDownloaded}`);
-      console.log(`  Время: ${Math.round(result.duration / 1000)}s`);
-      console.log(`  Результат: ${result.outputDir}`);
-
-      // Автоматическая конвертация в React если указан флаг
-      if (options.react) {
-        console.log(`\n${colors.cyan}🔄 Конвертация в React...${colors.reset}`);
-
-        const projectId = basename(result.outputDir);
-        const manager = new ScrapedProjectsManager(options.output, logger);
-
-        const conversionResult = await manager.convertToReact(projectId, {
-          useTailwind: true,
-          overwrite: false,
-        });
-
-        if (conversionResult.success) {
-          console.log(`${colors.green}✓ Конвертация завершена!${colors.reset}`);
-          console.log(`  Компонентов: ${conversionResult.componentsCount}`);
-          console.log(`  React проект: ${conversionResult.outputPath}`);
-        } else {
-          console.error(`${colors.red}✗ Ошибка конвертации:${colors.reset} ${conversionResult.error}`);
-        }
-      }
 
       process.exit(0);
     } catch (error) {

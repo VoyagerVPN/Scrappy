@@ -1,7 +1,11 @@
 /**
  * Реэкспорт всех типов
+ *
+ * Общие типы мигрированы в @shared/types.
+ * Специфичные для core типы остаются здесь.
  */
 
+// === Общие типы из shared ===
 export type {
   AppConfig,
   CrawlerConfig,
@@ -11,34 +15,39 @@ export type {
   WindowConfig,
   ConcurrencyConfig,
   PerformanceConfig,
-} from './config.types';
+  DepthMode,
+} from '@shared';
 
 export {
   DEFAULT_CRAWLER_CONFIG,
   DEFAULT_WINDOW_CONFIG,
   DEFAULT_CONCURRENCY_CONFIG,
   DEFAULT_PERFORMANCE_CONFIG,
-} from './config.types';
+} from '@shared';
 
 export type {
   CrawlResult,
   PageContext,
   PageResult,
   CrawlError,
-} from './crawler.types';
+  NavigationMapping,
+  ScrapedPageInfo,
+} from '@shared';
 
-export { PaginationType } from './crawler.types';
+export { PaginationType } from '@shared';
 
 export type {
   AssetCategory,
   AssetEntry,
   AssetDownloadResult,
-} from './asset.types';
+} from '@shared';
 
+// === Специфичные типы для core ===
 export type {
   PathMapping,
   RewriteRule,
   HtmlRewriteContext,
+  AssetPathOptions,
 } from './output.types';
 
 // Handler types (SOLID: centralized config)

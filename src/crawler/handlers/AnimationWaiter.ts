@@ -2,20 +2,16 @@
  * Animation Waiter
  * 
  * SOLID: Single Responsibility Principle (SRP)
- * Ожидает завершения анимаций всех типов перед захватом HTML.
+ * Ожидает завершения анимаций перед захватом HTML.
  * 
  * Поддерживаемые типы анимаций:
  * - CSS @keyframes animations
  * - CSS transitions
  * - Web Animations API (document.getAnimations)
  * - GSAP (gsap.globalTimeline)
- * - GSAP ScrollTrigger
  * - Anime.js (anime.running)
  * 
- * Решает проблемы:
- * - Slot-machine эффект (Lusion.co дублирует буквы 16+ раз)
- * - Scroll-triggered анимации (GSAP ScrollTrigger)
- * - JS-анимируемые CSS переменные (--mask-size, --opacity)
+ * Scroll-based анимации вынесены в ScrollAnimator.ts
  */
 
 import type { Page } from 'playwright';
@@ -25,22 +21,42 @@ import type {
   ScrollTriggerResult,
   AnimationWaitConfig 
 } from '@core/interfaces/IAnimationHandler';
+import { ScrollAnimator, DEFAULT_SCROLL_CONFIG } from './ScrollAnimator';
 
 /**
- * Конфигурация по умолчанию
+ * Конфигурация анимаций по умолчанию
  */
 const DEFAULT_CONFIG: AnimationWaitConfig = {
   cssTimeout: 5000,
   gsapTimeout: 5000,
-  scrollTimeout: 10000,
-  scrollDelay: 100,
-  scrollSteps: 10,
+  scrollTimeout: DEFAULT_SCROLL_CONFIG.scrollTimeout,
+  scrollDelay: DEFAULT_SCROLL_CONFIG.scrollDelay,
+  scrollSteps: DEFAULT_SCROLL_CONFIG.scrollSteps,
 };
+
+/**
+ * Результат ожидания анимации (internal)
+ */
+interface InternalAnimationResult {
+  completed: number;
+  timedOut: boolean;
+}
 
 /**
  * Animation Waiter - ожидает завершения всех типов анимаций
  */
 export class AnimationWaiter implements IAnimationHandler {
+  private readonly scrollAnimator: ScrollAnimator;
+
+  constructor(config: Partial<AnimationWaitConfig> = {}) {
+    const cfg = { ...DEFAULT_CONFIG, ...config };
+    this.scrollAnimator = new ScrollAnimator({
+      scrollSteps: cfg.scrollSteps,
+      scrollTimeout: cfg.scrollTimeout,
+      scrollDelay: cfg.scrollDelay,
+    });
+  }
+
   /**
    * Ожидает завершения всех анимаций на странице (простой API)
    */
@@ -93,18 +109,7 @@ export class AnimationWaiter implements IAnimationHandler {
   }
 
   /**
-   * Триггерит scroll-based анимации
-   * 
-   * Алгоритм:
-   * 1. Проверяет наличие ScrollTrigger/Lenis
-   * 2. Скроллит страницу сверху вниз с паузами
-   * 3. Ждёт завершения активированных анимаций
-   * 4. Опционально возвращается наверх
-   * 
-   * @param page - Playwright Page
-   * @param steps - количество шагов скролла
-   * @param timeout - таймаут ожидания анимаций
-   * @param returnToTop - возвращаться ли наверх после скролла (default: true)
+   * Триггерит scroll-based анимации (делегирует ScrollAnimator)
    */
   async triggerScrollAnimations(
     page: Page, 
@@ -112,59 +117,18 @@ export class AnimationWaiter implements IAnimationHandler {
     timeout: number = DEFAULT_CONFIG.scrollTimeout,
     returnToTop: boolean = true
   ): Promise<ScrollTriggerResult> {
-    const startTime = Date.now();
-    
-    try {
-      // Проверяем наличие ScrollTrigger
-      const hasScrollTrigger = await this.hasScrollTrigger(page);
-      
-      // Получаем высоту страницы
-      const scrollHeight = await page.evaluate(() => 
-        Math.max(
-          document.body.scrollHeight,
-          document.documentElement.scrollHeight,
-          document.body.offsetHeight,
-          document.documentElement.offsetHeight
-        )
-      );
-
-      // Скроллим с шагами
-      for (let i = 0; i <= steps; i++) {
-        const scrollY = Math.floor((scrollHeight / steps) * i);
-        
-        await page.evaluate((y) => {
-          window.scrollTo({ top: y, behavior: 'instant' });
-        }, scrollY);
-
-        // Ждём немного после каждого скролла для активации анимаций
-        await page.waitForTimeout(50);
-      }
-
-      // Ждём завершения активированных анимаций (с коротким timeout)
-      await this.waitForAllAnimations(page, { 
-        cssTimeout: Math.min(timeout, 3000), 
-        gsapTimeout: Math.min(timeout, 3000) 
-      });
-
-      // Возвращаемся наверх ТОЛЬКО если returnToTop = true
-      if (returnToTop) {
-        await page.evaluate(() => {
-          window.scrollTo({ top: 0, behavior: 'instant' });
+    // Ждём завершения активированных анимаций после скролла
+    return this.scrollAnimator.triggerScrollAnimations(page, {
+      steps,
+      timeout,
+      returnToTop,
+      onAnimationTriggered: async () => {
+        await this.waitForAllAnimations(page, { 
+          cssTimeout: Math.min(timeout, 3000), 
+          gsapTimeout: Math.min(timeout, 3000) 
         });
-      }
-
-      return {
-        scrollSteps: steps,
-        hasScrollTrigger,
-        duration: Date.now() - startTime,
-      };
-    } catch {
-      return {
-        scrollSteps: 0,
-        hasScrollTrigger: false,
-        duration: Date.now() - startTime,
-      };
-    }
+      },
+    });
   }
 
   /**
@@ -196,18 +160,10 @@ export class AnimationWaiter implements IAnimationHandler {
   }
 
   /**
-   * Проверяет наличие GSAP ScrollTrigger на странице
+   * Проверяет наличие GSAP ScrollTrigger (делегирует ScrollAnimator)
    */
   async hasScrollTrigger(page: Page): Promise<boolean> {
-    try {
-      return await page.evaluate(() => {
-        const gsap = (window as any).gsap;
-        return gsap && typeof gsap.plugins !== 'undefined' && 
-               typeof gsap.plugins.scrollTrigger !== 'undefined';
-      });
-    } catch {
-      return false;
-    }
+    return this.scrollAnimator.hasScrollTrigger(page);
   }
 
   // === Private Methods ===
@@ -218,11 +174,9 @@ export class AnimationWaiter implements IAnimationHandler {
   private async waitForCssAnimations(
     page: Page, 
     timeout: number
-  ): Promise<AnimationWaitResult> {
-    const startTime = Date.now();
-
+  ): Promise<InternalAnimationResult> {
     try {
-      const result = await page.evaluate(async (timeoutMs) => {
+      return await page.evaluate(async (timeoutMs) => {
         const animations = document.getAnimations();
         
         if (animations.length === 0) {
@@ -246,7 +200,7 @@ export class AnimationWaiter implements IAnimationHandler {
         }
 
         // Ждём завершения с timeout
-        const timeoutPromise = new Promise<{ completed: number; timedOut: boolean }>(
+        const timeoutPromise = new Promise<InternalAnimationResult>(
           resolve => setTimeout(() => resolve({ completed: 0, timedOut: true }), timeoutMs)
         );
 
@@ -259,46 +213,29 @@ export class AnimationWaiter implements IAnimationHandler {
 
         return Promise.race([allFinishedPromise, timeoutPromise]);
       }, timeout);
-
-      return {
-        completed: result.completed,
-        timedOut: result.timedOut,
-        duration: Date.now() - startTime,
-      };
     } catch {
-      return {
-        completed: 0,
-        timedOut: false,
-        duration: Date.now() - startTime,
-      };
+      return { completed: 0, timedOut: false };
     }
   }
 
   /**
-   * Ждёт завершения GSAP анимаций
-   * 
-   * GSAP не регистрируется в document.getAnimations(),
-   * поэтому используем polling подход
+   * Ждёт завершения GSAP анимаций (polling подход)
    */
   private async waitForGsapAnimations(
     page: Page, 
     timeout: number
-  ): Promise<AnimationWaitResult> {
-    const startTime = Date.now();
-
+  ): Promise<InternalAnimationResult> {
     try {
-      const result = await page.evaluate(async (timeoutMs) => {
+      return await page.evaluate(async (timeoutMs) => {
         const gsap = (window as any).gsap;
         
         if (!gsap) {
           return { completed: 0, timedOut: false };
         }
 
-        // Получаем все активные tweens из globalTimeline
         const globalTimeline = gsap.globalTimeline;
         const children = globalTimeline.getChildren(true, true, true, 0);
         
-        // Фильтруем только активные tweens
         const activeTweens = children.filter((tween: any) => {
           return tween.isActive && tween.isActive();
         });
@@ -307,13 +244,12 @@ export class AnimationWaiter implements IAnimationHandler {
           return { completed: 0, timedOut: false };
         }
 
-        // Ждём завершения с timeout - polling подход
+        // Polling для ожидания завершения
         const pollInterval = 50;
         const startTime = Date.now();
         
-        return new Promise<{ completed: number; timedOut: boolean }>((resolve) => {
+        return new Promise<InternalAnimationResult>((resolve) => {
           const checkFinished = () => {
-            // Проверяем снова активные tweens
             const stillActive = children.filter((tween: any) => 
               tween.isActive && tween.isActive()
             );
@@ -334,18 +270,8 @@ export class AnimationWaiter implements IAnimationHandler {
           checkFinished();
         });
       }, timeout);
-
-      return {
-        completed: result.completed,
-        timedOut: result.timedOut,
-        duration: Date.now() - startTime,
-      };
     } catch {
-      return {
-        completed: 0,
-        timedOut: false,
-        duration: Date.now() - startTime,
-      };
+      return { completed: 0, timedOut: false };
     }
   }
 
@@ -355,11 +281,9 @@ export class AnimationWaiter implements IAnimationHandler {
   private async waitForAnimeJsAnimations(
     page: Page, 
     timeout: number
-  ): Promise<AnimationWaitResult> {
-    const startTime = Date.now();
-
+  ): Promise<InternalAnimationResult> {
     try {
-      const result = await page.evaluate(async (timeoutMs) => {
+      return await page.evaluate(async (timeoutMs) => {
         const anime = (window as any).anime;
         
         if (!anime || !anime.running) {
@@ -372,11 +296,10 @@ export class AnimationWaiter implements IAnimationHandler {
           return { completed: 0, timedOut: false };
         }
 
-        // Ждём завершения с timeout - polling подход
         const pollInterval = 50;
         const startTime = Date.now();
         
-        return new Promise<{ completed: number; timedOut: boolean }>((resolve) => {
+        return new Promise<InternalAnimationResult>((resolve) => {
           const checkInterval = setInterval(() => {
             if (anime.running.length === 0) {
               clearInterval(checkInterval);
@@ -388,18 +311,8 @@ export class AnimationWaiter implements IAnimationHandler {
           }, pollInterval);
         });
       }, timeout);
-
-      return {
-        completed: result.completed,
-        timedOut: result.timedOut,
-        duration: Date.now() - startTime,
-      };
     } catch {
-      return {
-        completed: 0,
-        timedOut: false,
-        duration: Date.now() - startTime,
-      };
+      return { completed: 0, timedOut: false };
     }
   }
 

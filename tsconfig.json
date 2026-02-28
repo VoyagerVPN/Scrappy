@@ -4,6 +4,7 @@
     "module": "ES2022",
     "moduleResolution": "bundler",
     "lib": ["ES2022"],
+    "jsx": "react-jsx",
     "outDir": "./dist",
     "rootDir": "./src",
     
@@ -39,10 +40,12 @@
       "@assets/*": ["src/assets/*"],
       "@output/*": ["src/output/*"],
       "@di/*": ["src/di/*"],
-      "@monitoring/*": ["src/monitoring/*"],
       "@analysis/*": ["src/analysis/*"],
       "@generation/*": ["src/generation/*"],
-      "@shared/*": ["src/shared/*"]
+      "@shared": ["src/shared"],
+      "@shared/*": ["src/shared/*"],
+      "@domain/*": ["src/domain/*"],
+      "@infrastructure/*": ["src/infrastructure/*"]
     }
   },
   "include": ["src/**/*"],
